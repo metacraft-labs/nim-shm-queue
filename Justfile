@@ -2,11 +2,13 @@
 ##
 ## Recipe taxonomy (per `codetracer-specs/Repo-Requirements.md`):
 ##   * Top-level aggregates: `build`, `test`, `lint`, `format` / `fmt`.
-##   * `test` runs the L1 (byte-blob ring) + L2 (typed `(T, Format)`
-##     spectrum) suites — the same two files `nimble test` runs, wired
-##     with the sibling `serialization`/`faststreams`/`stew` src paths L2
-##     needs. `test-unit` is the L1 corner-case suite; `test-integration`
-##     the L2 cross-process typed-roundtrip suite.
+##     `build` and `test` run `repro build` / `repro test`: the graph in
+##     `repro.nim` builds and runs the L1 (byte-blob ring) + L2 (typed
+##     `(T, Format)` spectrum) suites. `test-unit` is the L1 corner-case suite
+##     and `test-integration` the L2 cross-process typed-roundtrip suite, each
+##     run directly with the compiler (wired with the sibling
+##     `serialization`/`faststreams`/`stew` src paths L2 needs) for a quick
+##     edit loop.
 ##   * `lint` is `nim check` over the umbrella + submodules + the test
 ##     files. `flake.nix` formatting is checked by the committed pre-commit
 ##     config's `nixfmt` hook.
@@ -54,25 +56,19 @@ srz-paths := ```
 
 # --- Default targets (per Repo-Requirements.md) ---
 
-# Build: compile all four tracked test modules without executing them.
+# Build: compile all four tracked test modules without executing them, through
+# the reprobuild graph (`repro.nim`). CI runs the same command.
 build:
-    @mkdir -p test-logs
-    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_ring_byte_blobs_r {{src-paths}} -d:release \
-        -o:test-logs/test_ring_byte_blobs \
-        tests/test_ring_byte_blobs.nim 2>&1 | tee test-logs/build.log
-    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_typed_queue_nim_spectrum_r {{src-paths}} {{srz-paths}} -d:release \
-        -o:test-logs/test_typed_queue_nim_spectrum \
-        tests/test_typed_queue_nim_spectrum.nim 2>&1 | tee -a test-logs/build.log
+    repro build
 
-    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_ring_block_producer_r {{src-paths}} -d:release \
-        -o:test-logs/test_ring_block_producer \
-        tests/test_ring_block_producer.nim 2>&1 | tee -a test-logs/build.log
-    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_nimcache_is_worktree_local_r {{src-paths}} -d:release \
-        -o:test-logs/test_nimcache_is_worktree_local \
-        tests/test_nimcache_is_worktree_local.nim 2>&1 | tee -a test-logs/build.log
+# Test: run the complete four-module corpus through `repro test` (the `test`
+# collection of `repro.nim`: one build edge and one execute edge per module,
+# the same four files `nimble test` runs).
+test:
+    repro test
 
-# Test: run the complete four-module corpus, matching nimble test.
-test: test-unit test-integration
+# The two recipes below run one layer directly with the compiler, for a quick
+# edit loop. They are not the build or test entry points.
 
 # L1 (SHM-QUEUE-L1): byte-blob MPSC ring coordination corner cases.
 test-unit:
