@@ -1,0 +1,283 @@
+#!/usr/bin/env bash
+# Run the consumers of `shm_queue` against THIS checkout of it: the downstream
+# lane of nim-shm-queue.
+#
+# WHY THIS EXISTS
+#
+#   nim-shm-queue is a library other repositories compile against. Without
+#   this lane a consumer saw a change here only when it bumped its pin, and
+#   the pins were weeks to months behind. The README's "Downstream lane"
+#   section describes the lane.
+#
+# WHO THE CONSUMERS ARE (measured at their `dev` heads, 2026-11-28)
+#
+#   nim-shm-lease is the one repository whose code imports shm_queue: its
+#   observation ring (src/shm_lease/obsring.nim) embeds Layer 1 through
+#   `EmbeddedRing`. io-mon and reprobuild still declare the dependency (flake
+#   inputs, sibling paths, locks) but import no shm_queue module: io-mon's
+#   dependency channel moved to nim-shm-gset and its ring was removed, and
+#   reprobuild's action-cache ring was retired. So:
+#
+#   shm-lease  RUN. In this repository's own flake dev shell (nim-shm-lease
+#     has none; its repro.nim asks only for `nim >=2.0`), compiled with the
+#     same flags as its Justfile recipes, except that the ONLY shm_queue on
+#     the path is the tree under test:
+#       * tests/test_shm_lease_obsring.nim (`just test-obsring`);
+#       * tests/test_shm_lease_obs_multiprocess.nim (`just
+#         test-obs-integration`), the ring across forked processes;
+#       * `nim check src/shm_lease.nim`, the umbrella every other module of
+#         the library reaches obsring through.
+#     Its config.nims and Justfile add `../nim-shm-queue/src` whenever that
+#     directory exists, so the driver does not use them: it passes
+#     --skipParentCfg --skipUserCfg --skipProjCfg (the Justfile's own
+#     hermetic flags plus the project config) and --noNimblePath, and names
+#     the tree under test as the one shm_queue path. The mutation control in
+#     tests/test_downstream_lane.sh proves the sibling cannot win.
+#
+#   census  CHECKED, NOT RUN. io-mon and reprobuild: every tracked Nim file
+#     is scanned for an import of shm_queue, or of nim-shm-lease's umbrella or
+#     obsring (which reach it). Running their suites would test nothing of
+#     this repository. If either starts importing it again, the scan refuses
+#     and names the file, so the lane cannot go on passing without running
+#     the new consumer's tests: add its suites here.
+#
+# A MISSING CONSUMER OR ENTRY POINT IS AN ERROR, NEVER A SKIP: a lane that
+# skipped to green when a consumer moved would test nothing and say it passed.
+# Refusals exit 2 and name the file.
+#
+# USAGE
+#
+#   ci/downstream-consumers.sh [--shm-queue DIR] [--shm-lease DIR]
+#                              [--io-mon DIR] [--reprobuild DIR]
+#                              [--only shm-lease|census]
+#
+#   Defaults: --shm-queue is this script's checkout; each consumer defaults
+#   to a sibling of it (`<shm-queue>/../<repo name>`). NIM_DOWNSTREAM_FLAGS
+#   adds flags to every compile (for example `--parallelBuild:4` on a shared
+#   host).
+#
+#   The last line is `TEST-COUNTS: …`. The exit status is non-zero when any
+#   suite fails, when a consumer or entry point is missing, when the census
+#   finds an importer the lane does not run, or when no suite ran.
+
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The dev shell (the Nim toolchain) is always this checkout's flake, never
+# the tree under test's: the mutation control hands the driver a plain copy,
+# and the toolchain is not what the lane tests.
+shell_flake="$(cd "${script_dir}/.." && pwd)"
+queue="${shell_flake}"
+lease_dir=""
+io_mon_dir=""
+rb_dir=""
+only=""
+
+die() {
+  echo "downstream: error: $*" >&2
+  exit 2
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --shm-queue) queue="${2:?--shm-queue needs a directory}"; shift 2 ;;
+    --shm-lease) lease_dir="${2:?--shm-lease needs a directory}"; shift 2 ;;
+    --io-mon) io_mon_dir="${2:?--io-mon needs a directory}"; shift 2 ;;
+    --reprobuild) rb_dir="${2:?--reprobuild needs a directory}"; shift 2 ;;
+    --only) only="${2:?--only needs a consumer}"; shift 2 ;;
+    -h|--help) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d'; exit 0 ;;
+    *) die "unknown argument '$1'" ;;
+  esac
+done
+
+case "${only}" in
+  ""|shm-lease|census) ;;
+  *) die "--only takes shm-lease or census, not '${only}'" ;;
+esac
+
+[[ -d "${queue}" ]] || die "shm_queue checkout '${queue}' does not exist"
+queue="$(cd "${queue}" && pwd)"
+[[ -n "${lease_dir}" ]] || lease_dir="${queue}/../nim-shm-lease"
+[[ -n "${io_mon_dir}" ]] || io_mon_dir="${queue}/../io-mon"
+[[ -n "${rb_dir}" ]] || rb_dir="${queue}/../reprobuild"
+
+# The library this lane exists to test. A tree without it is not the package;
+# the consumers would silently resolve some other copy.
+[[ -f "${queue}/src/shm_queue/ring.nim" && -f "${queue}/src/shm_queue/segment.nim" ]] ||
+  die "'${queue}' is not a nim-shm-queue checkout (no src/shm_queue/ring.nim and segment.nim)"
+
+require_consumer() {
+  local name="$1" dir="$2"
+  shift 2
+  [[ -d "${dir}" ]] ||
+    die "${name} checkout '${dir}' does not exist; clone it beside the nim-shm-queue checkout or pass --${name}"
+  git -C "${dir}" rev-parse --git-dir >/dev/null 2>&1 ||
+    die "${name} at '${dir}' is not a git checkout"
+  local rel
+  for rel in "$@"; do
+    [[ -e "${dir}/${rel}" ]] ||
+      die "${name} at $(git -C "${dir}" rev-parse --short HEAD 2>/dev/null || echo '?') has no ${rel}, which this lane runs; update ci/downstream-consumers.sh to the consumer's current layout"
+  done
+}
+
+describe() {
+  local dir="$1"
+  printf '%s' "$(git -C "${dir}" rev-parse HEAD 2>/dev/null || echo 'not a git checkout')"
+  if [[ -n "$(git -C "${dir}" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+    printf ' (with uncommitted changes)'
+  fi
+}
+
+# Lines of the consumer's tracked Nim sources that import shm_queue, or
+# nim-shm-lease's umbrella or obsring module (both reach shm_queue). One
+# `path:line:text` per hit. Matched:
+#   * an `import` / `from` / `include` / `export` line naming the module
+#     (`import shm_queue/ring`, `import pkg/shm_queue`, `from shm_queue/ring
+#     import …`, `import shm_lease/[anchor, obsring]`, `import shm_lease`);
+#   * an indented continuation line of a multi-line import block that starts
+#     with the module (`  shm_queue/[ring, segment],`).
+# Comments (`#` before the name) and string literals on other lines are not
+# imports and do not match. A library other than nim-shm-lease that re-exports
+# shm_queue would be missed; nim-shm-lease is the only one that embeds it.
+# Portable ERE (no \b), because the macOS leg may run the BSD tools.
+importers_in() {
+  local dir="$1"
+  local w='[^A-Za-z0-9_]'
+  local q="(pkg/)?shm_queue(${w}|$)"
+  local l="(pkg/)?shm_lease(/obsring(${w}|$)|/\\[[^]]*obsring|[^A-Za-z0-9_/]|$)"
+  local stmt="^[[:space:]]*(import|from|include|export)[[:space:]]+([^#]*[^A-Za-z0-9_/.])?(${q}|${l})"
+  local cont="^[[:space:]]+(${q}|${l})"
+  (
+    cd "${dir}"
+    git ls-files -z -- '*.nim' '*.nims' '*.nimble' |
+      xargs -0 grep -n -E -e "${stmt}" -e "${cont}" -- /dev/null 2>/dev/null || true
+  )
+}
+
+nim_extra=()
+if [[ -n "${NIM_DOWNSTREAM_FLAGS:-}" ]]; then
+  read -r -a nim_extra <<<"${NIM_DOWNSTREAM_FLAGS}"
+fi
+
+echo "downstream: shm_queue under test: ${queue} @ $(describe "${queue}")"
+
+passed_suites=0
+failed_suites=0
+failed_names=()
+
+record() {
+  local label="$1" rc="$2"
+  if [[ "${rc}" -eq 0 ]]; then
+    passed_suites=$((passed_suites + 1))
+    echo "downstream: PASS ${label}"
+  else
+    failed_suites=$((failed_suites + 1))
+    failed_names+=("${label}")
+    echo "downstream: FAIL ${label} (exit ${rc})"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# census: io-mon and reprobuild import nothing from shm_queue
+# ---------------------------------------------------------------------------
+census_checked=0
+run_census() {
+  local name dir hits
+  for name in io-mon reprobuild; do
+    if [[ "${name}" == io-mon ]]; then dir="${io_mon_dir}"; else dir="${rb_dir}"; fi
+    require_consumer "${name}" "${dir}"
+    dir="$(cd "${dir}" && pwd)"
+    echo "downstream: census: ${name} @ $(describe "${dir}")"
+    hits="$(importers_in "${dir}")"
+    if [[ -n "${hits}" ]]; then
+      echo "${hits}" | sed 's/^/  /' >&2
+      die "${name} at $(git -C "${dir}" rev-parse --short HEAD) imports shm_queue (lines above), but this lane runs none of its suites; add the suites that exercise it to ci/downstream-consumers.sh"
+    fi
+    echo "downstream: census: ${name} imports no shm_queue module"
+    census_checked=$((census_checked + 1))
+  done
+}
+
+# ---------------------------------------------------------------------------
+# nim-shm-lease
+# ---------------------------------------------------------------------------
+lease_tests=(
+  tests/test_shm_lease_obsring.nim
+  tests/test_shm_lease_obs_multiprocess.nim
+)
+lease_check=src/shm_lease.nim
+
+run_shm_lease() {
+  require_consumer shm-lease "${lease_dir}" src/shm_lease/obsring.nim "${lease_check}" "${lease_tests[@]}"
+  lease_dir="$(cd "${lease_dir}" && pwd)"
+  echo "downstream: nim-shm-lease @ $(describe "${lease_dir}")"
+  # The suites below exercise shm_queue only while obsring imports it. A
+  # nim-shm-lease that dropped the import would turn them into a lane that
+  # tests nothing of this repository.
+  if ! importers_in "${lease_dir}" | grep -q '^src/shm_lease/obsring.nim:'; then
+    die "nim-shm-lease at $(git -C "${lease_dir}" rev-parse --short HEAD) no longer imports shm_queue from src/shm_lease/obsring.nim; update ci/downstream-consumers.sh"
+  fi
+
+  local out
+  out="$(mktemp -d "${TMPDIR:-/tmp}/shm-queue-downstream-lease.XXXXXX")"
+  local log="${out}/steps.log"
+  local rc=0
+  # One dev-shell entry runs every step; each step reports its own verdict on
+  # a `downstream-step:` line, which the driver turns into suite results. The
+  # nimcache and binaries live in a fresh directory, so no step can rerun a
+  # binary compiled against another shm_queue.
+  (
+    cd "${lease_dir}"
+    nix develop --no-update-lock-file "${shell_flake}" --command env \
+      DOWNSTREAM_OUT="${out}" DOWNSTREAM_QUEUE_SRC="${queue}/src" \
+      bash -c '
+        set -u
+        flags=(--skipParentCfg --skipUserCfg --skipProjCfg --noNimblePath
+               --hints:off --threads:on --warning:BareExcept:off
+               --path:src --path:tests --path:"${DOWNSTREAM_QUEUE_SRC}" "${@:3}")
+        step() { local label="$1"; shift; local rc=0; "$@" || rc=$?; echo "downstream-step: ${rc} ${label}"; }
+        for t in $1; do
+          n="$(basename "$t" .nim)"
+          step "nim-shm-lease $t" nim c -r "${flags[@]}" \
+            --nimcache:"$DOWNSTREAM_OUT/nimcache/$n" --out:"$DOWNSTREAM_OUT/bin/$n" "$t"
+        done
+        step "nim-shm-lease nim check $2" nim check "${flags[@]}" \
+          --nimcache:"$DOWNSTREAM_OUT/nimcache/shm_lease_check" "$2"
+      ' _ "${lease_tests[*]}" "${lease_check}" ${nim_extra[@]+"${nim_extra[@]}"}
+  ) 2>&1 | tee "${log}" || rc=$?
+
+  local seen=0 line step_rc label
+  while IFS= read -r line; do
+    step_rc="${line#downstream-step: }"
+    label="${step_rc#* }"
+    step_rc="${step_rc%% *}"
+    seen=$((seen + 1))
+    record "${label}" "${step_rc}"
+  done < <(grep '^downstream-step: ' "${log}" || true)
+  local expected=$(( ${#lease_tests[@]} + 1 ))
+  if [[ "${seen}" -ne "${expected}" ]]; then
+    # The dev shell failed to start, or the inner script died early: every
+    # step that reported nothing is a failure, never a skip.
+    record "nim-shm-lease: ${expected} steps expected, ${seen} reported (dev shell exit ${rc})" 1
+  fi
+  rm -rf "${out}"
+}
+
+if [[ -z "${only}" || "${only}" == census ]]; then
+  run_census
+fi
+if [[ -z "${only}" || "${only}" == shm-lease ]]; then
+  run_shm_lease
+fi
+
+total=$((passed_suites + failed_suites))
+if [[ "${failed_suites}" -gt 0 ]]; then
+  echo "downstream: failed:"
+  printf '  %s\n' "${failed_names[@]}"
+fi
+echo "TEST-COUNTS: suites=${total} passed=${passed_suites} failed=${failed_suites} census-consumers=${census_checked}"
+if [[ "${total}" -eq 0 && "${only}" != census ]]; then
+  echo "downstream: error: no consumer suite ran" >&2
+  exit 1
+fi
+[[ "${failed_suites}" -eq 0 ]]

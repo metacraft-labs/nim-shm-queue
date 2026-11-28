@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# The downstream lane exists, and it tests the consumers against the
+# nim-shm-queue tree under test rather than some other copy of it.
+#
+# Until the lane existed, no CI job ran nim-shm-queue's consumers against a
+# change to it, so a change reached them only when they bumped a pin, weeks or
+# months later. This test holds the three halves of the lane:
+#
+#   1. WIRING. .github/workflows/ci-reprobuild.yml has a `downstream` job that
+#      runs on pull requests, on Linux and macOS, clones every consumer the
+#      driver knows, and runs ci/downstream-consumers.sh and this test.
+#   2. MUTATION CONTROL. A copy of this checkout in which `initEmbeddedRing`
+#      (which nim-shm-lease's observation ring calls) is renamed is handed to
+#      the driver for every consumer whose suites the lane runs. Each run must
+#      fail, and its log must show the compiler failing on the rename, which
+#      only the BROKEN copy has. A lane that resolved shm_queue from the
+#      `../nim-shm-queue` sibling, a flake input, a store path or a nimble
+#      package instead would pass here, and so would one that ran nothing.
+#   3. CENSUS CONTROL. The lane also checks that io-mon and reprobuild still
+#      import no shm_queue module (both did once; both dropped it). That check
+#      is a source scan, so it gets its own control: throwaway git checkouts
+#      that do import shm_queue, in each spelling Nim accepts, must make the
+#      driver refuse, and one that does not must pass.
+#
+# Nothing is mocked in halves 1 and 2: the consumer is a real checkout, built
+# by the real driver in this repository's dev shell. It defaults to the
+# sibling `../nim-shm-lease`; DOWNSTREAM_SHM_LEASE names another, and
+# DOWNSTREAM_IO_MON / DOWNSTREAM_REPROBUILD the census consumers (whose real
+# checkouts half 2 also scans). The census control (half 3) uses synthetic
+# checkouts because its subject is the scan itself: a real consumer that
+# imports shm_queue does not exist today, which is the point of the scan.
+#
+#   --wiring-only   run half 1 alone, which needs no consumer and no Nix.
+
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+workflow="${root}/.github/workflows/ci-reprobuild.yml"
+driver="${root}/ci/downstream-consumers.sh"
+wiring_only=0
+[[ "${1:-}" == --wiring-only ]] && wiring_only=1
+
+failures=0
+pass() { echo "  ok    $*"; }
+fail() { echo "  FAIL  $*"; failures=$((failures + 1)); }
+
+echo "downstream-lane: [1] the workflow runs the lane on pull requests"
+[[ -x "${driver}" ]] && pass "ci/downstream-consumers.sh exists and is executable" ||
+  fail "ci/downstream-consumers.sh is missing or not executable"
+
+# The workflow's `on:` block (top-level, up to the next top-level key).
+on_block="$(awk '/^on:/{f=1; next} f && /^[^[:space:]#]/{exit} f' "${workflow}")"
+grep -Eq '^[[:space:]]+pull_request:' <<<"${on_block}" &&
+  pass "the workflow triggers on pull_request" ||
+  fail "the workflow does not trigger on pull_request"
+
+# The `downstream` job's body: from its key to the next job key at the same
+# two-space indent.
+job="$(awk '/^  downstream:/{f=1; print; next} f && /^  [A-Za-z0-9_-]+:/{exit} f' "${workflow}")"
+if [[ -z "${job}" ]]; then
+  fail "the workflow has no 'downstream' job"
+else
+  pass "the workflow has a 'downstream' job"
+  grep -Eq '^    if:' <<<"$(awk '/^  downstream:/{f=1; next} f && /^    steps:/{exit} f' "${workflow}")" &&
+    fail "the downstream job is conditional (a job-level 'if:'), so it can skip to green" ||
+    pass "the downstream job has no job-level condition"
+  grep -q 'continue-on-error' <<<"${job}" &&
+    fail "the downstream job uses continue-on-error, so it cannot fail CI" ||
+    pass "the downstream job can fail CI"
+  # Both platforms with a cross-process segment (Shm-Queue-Library §2a).
+  for os in linux macos; do
+    grep -Eq "runner: \\[self-hosted, ${os}, " <<<"${job}" &&
+      pass "the downstream job runs on ${os}" ||
+      fail "the downstream job has no ${os} leg"
+  done
+  for repo in nim-shm-lease io-mon reprobuild; do
+    grep -Eq "for repo in ([^;]* )?${repo}( |;|$)" <<<"${job}" &&
+      pass "the downstream job clones ${repo}" ||
+      fail "the downstream job does not clone ${repo}"
+  done
+  grep -Eq '^[[:space:]]+run: bash ci/downstream-consumers\.sh[[:space:]]*$' <<<"${job}" &&
+    pass "the downstream job runs ci/downstream-consumers.sh over every consumer" ||
+    fail "the downstream job does not run 'bash ci/downstream-consumers.sh' (all consumers)"
+  grep -Eq '^[[:space:]]+run: bash tests/test_downstream_lane\.sh[[:space:]]*$' <<<"${job}" &&
+    pass "the downstream job runs this mutation control" ||
+    fail "the downstream job does not run 'bash tests/test_downstream_lane.sh'"
+fi
+
+if [[ "${wiring_only}" -eq 1 || "${failures}" -gt 0 ]]; then
+  if [[ "${failures}" -gt 0 ]]; then
+    echo "downstream-lane: FAIL (${failures})"
+    exit 1
+  fi
+  echo "downstream-lane: PASS (wiring only)"
+  exit 0
+fi
+
+lease_dir="${DOWNSTREAM_SHM_LEASE:-${root}/../nim-shm-lease}"
+io_mon_dir="${DOWNSTREAM_IO_MON:-${root}/../io-mon}"
+rb_dir="${DOWNSTREAM_REPROBUILD:-${root}/../reprobuild}"
+
+scratch="$(mktemp -d "${TMPDIR:-/tmp}/shm-queue-downstream-lane.XXXXXX")"
+trap 'rm -rf "${scratch}"' EXIT
+
+echo "downstream-lane: [2] each consumer fails on a broken ring, reading the broken copy"
+broken="${scratch}/broken-shm-queue"
+mkdir -p "${broken}"
+# The tracked and the untracked-but-not-ignored files: the tree under test.
+# A tar pipe, not `cp --parents`, which BSD cp on the macOS leg lacks.
+(cd "${root}" && git ls-files -z -co --exclude-standard | tar --null -T - -cf - | tar -xf - -C "${broken}")
+ring="${broken}/src/shm_queue/ring.nim"
+mutant=initEmbeddedRingRenamedByTheDownstreamLaneTest
+grep -q '^proc initEmbeddedRing\*(' "${ring}" ||
+  { fail "src/shm_queue/ring.nim no longer declares 'proc initEmbeddedRing*(' to mutate; update this test"; exit 1; }
+# Callers inside the package follow the rename, so the package itself still
+# compiles and the breakage is the consumers' alone: they call
+# initEmbeddedRing, which the broken copy no longer has.
+while IFS= read -r -d '' f; do
+  sed -i.bak -E "s/(^|[^A-Za-z0-9_])initEmbeddedRing([^A-Za-z0-9_]|$)/\\1${mutant}\\2/g" "${f}"
+  rm -f "${f}.bak"
+done < <(find "${broken}/src" "${broken}/tests" "${broken}/benchmarks" -name '*.nim' -print0)
+grep -rqE --include='*.nim' '(^|[^A-Za-z0-9_])initEmbeddedRing([^A-Za-z0-9_]|$)' "${broken}/src" "${broken}/tests" "${broken}/benchmarks" &&
+  { fail "the mutation left an initEmbeddedRing reference in the package"; exit 1; }
+grep -q "^proc ${mutant}\\*(" "${ring}" ||
+  { fail "the mutation did not rename the declaration"; exit 1; }
+
+# Every consumer whose suites the driver runs. The census consumers compile
+# nothing from shm_queue, so a mutation cannot reach them; half 3 covers them.
+for consumer in shm-lease; do
+  log="${scratch}/${consumer}.log"
+  rc=0
+  bash "${driver}" --shm-queue "${broken}" --shm-lease "${lease_dir}" \
+    --io-mon "${io_mon_dir}" --reprobuild "${rb_dir}" --only "${consumer}" >"${log}" 2>&1 || rc=$?
+  if [[ "${rc}" -eq 0 ]]; then
+    fail "${consumer}: the lane PASSED against a ring without initEmbeddedRing"
+    tail -20 "${log}" | sed 's/^/        /'
+    continue
+  fi
+  if [[ "${rc}" -eq 2 ]]; then
+    fail "${consumer}: the driver refused to run (exit 2), so the mutation was never compiled"
+    tail -20 "${log}" | sed 's/^/        /'
+    continue
+  fi
+  pass "${consumer}: the lane fails (exit ${rc})"
+  # The failure has to be the mutation's. Every other copy of shm_queue (the
+  # sibling checkout, a flake input, a store path) declares initEmbeddedRing,
+  # so an undeclared initEmbeddedRing is the compiler reading the broken copy,
+  # and nothing else.
+  if grep -q "undeclared identifier: 'initEmbeddedRing'" "${log}"; then
+    pass "${consumer}: it fails because initEmbeddedRing is undeclared"
+  else
+    fail "${consumer}: it failed, but not on the undeclared initEmbeddedRing"
+    grep -E 'Error|FAIL' "${log}" | head -10 | sed 's/^/        /'
+  fi
+  if grep -q "^downstream: shm_queue under test: ${broken} " "${log}"; then
+    pass "${consumer}: the driver named the broken copy as the tree under test"
+  else
+    fail "${consumer}: the driver did not name ${broken} as the tree under test"
+  fi
+  # Every suite step must have failed: a step that passed against the broken
+  # copy compiled some other shm_queue.
+  if grep -q '^downstream: PASS ' "${log}"; then
+    fail "${consumer}: a step passed against the broken copy:"
+    grep '^downstream: PASS ' "${log}" | sed 's/^/        /'
+  else
+    pass "${consumer}: no step passed against the broken copy"
+  fi
+done
+
+echo "downstream-lane: [3] the census refuses a consumer that imports shm_queue"
+# A throwaway git checkout holding one Nim file, standing in for io-mon.
+fake_consumer() {
+  local dir="$1" body="$2"
+  rm -rf "${dir}"
+  mkdir -p "${dir}/src"
+  printf '%s\n' "${body}" >"${dir}/src/uses_queue.nim"
+  git -C "${dir}" init -q
+  git -C "${dir}" add src/uses_queue.nim
+}
+census_case() {
+  local label="$1" expect="$2" body="$3"
+  local dir="${scratch}/census-${label}" log="${scratch}/census-${label}.log" rc=0
+  fake_consumer "${dir}" "${body}"
+  bash "${driver}" --shm-queue "${root}" --io-mon "${dir}" --reprobuild "${rb_dir}" \
+    --only census >"${log}" 2>&1 || rc=$?
+  if [[ "${expect}" == refuse ]]; then
+    if [[ "${rc}" -eq 2 ]] && grep -q "io-mon .* imports shm_queue" "${log}" &&
+      grep -q 'src/uses_queue.nim' "${log}"; then
+      pass "census refuses io-mon importing shm_queue as: ${label}"
+    else
+      fail "census did not refuse io-mon importing shm_queue as: ${label} (exit ${rc})"
+      tail -8 "${log}" | sed 's/^/        /'
+    fi
+  else
+    if [[ "${rc}" -eq 0 ]]; then
+      pass "census accepts io-mon with: ${label}"
+    else
+      fail "census refused io-mon with: ${label} (exit ${rc})"
+      tail -8 "${log}" | sed 's/^/        /'
+    fi
+  fi
+}
+census_case import-path refuse 'import shm_queue/ring'
+census_case import-umbrella refuse 'import shm_queue'
+census_case import-pkg refuse 'import pkg/shm_queue/segment'
+census_case from-import refuse '  from shm_queue/ring import EmbeddedRing'
+census_case import-block refuse $'import\n  std/os,\n  shm_queue/[ring, segment]'
+census_case via-shm-lease-obsring refuse 'import shm_lease/[anchor, obsring]'
+census_case via-shm-lease-umbrella refuse 'import shm_lease'
+census_case comment-and-string accept $'# shm_queue/ring was the old transport\nconst marker = "shm_queue.nim"\nimport shm_lease/anchor'
+
+if [[ "${failures}" -gt 0 ]]; then
+  echo "downstream-lane: FAIL (${failures})"
+  exit 1
+fi
+echo "downstream-lane: PASS"
