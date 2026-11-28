@@ -3,7 +3,7 @@ schema = "reprobuild.solved-graph-lock.v3"
 [lock]
 platform = "amd64-linux"
 optimal = false
-inputs_digest = "fnv1a64:4fd78348e0ff1633"
+inputs_digest = "fnv1a64:520031449cb13315"
 variants = []
-packages = [{ name = "gcc", version = "12.0.0", source = "gcc", selection = "selected" }, { name = "nim", version = "2.0.0", source = "nim", selection = "selected" }, { name = "shm_queue", version = "0.1.0", source = "shm_queue", selection = "selected" }]
-deps = [{ name = "nim-shm-queue", self = "true", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-shm-queue", revision = "58052184da5ca04643a699e9a216e900a3ea0721", integrity = "git-sha1:58052184da5ca04643a699e9a216e900a3ea0721", version = "", visibility = "public", participation = "", depends = "reprobuild", tags = "" }, { name = "reprobuild", coord_kind = "vcs", url = "https://github.com/metacraft-labs/reprobuild", revision = "b89daf34eaff61c7799959d270672d6dc72c1394", integrity = "git-sha1:b89daf34eaff61c7799959d270672d6dc72c1394", version = "", visibility = "public", participation = "", depends = "", tags = "" }]
+packages = [{ name = "bash", version = "4.0.0", source = "bash", selection = "selected" }, { name = "gcc", version = "12.0.0", source = "gcc", selection = "selected" }, { name = "just", version = "1.0.0", source = "just", selection = "selected" }, { name = "mkdir", version = "1.0.0", source = "mkdir", selection = "selected" }, { name = "nim", version = "2.0.0", source = "nim", selection = "selected" }, { name = "shm_queue", version = "0.1.0", source = "shm_queue", selection = "selected" }, { name = "tee", version = "1.0.0", source = "tee", selection = "selected" }]
+deps = [{ name = "nim-shm-queue", self = "true", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-shm-queue", revision = "63156b140f58ff21be8b7e3969f0c9894b03c14d", integrity = "git-sha1:63156b140f58ff21be8b7e3969f0c9894b03c14d", version = "", visibility = "public", participation = "", depends = "", tags = "" }]
