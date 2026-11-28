@@ -9,6 +9,7 @@
 
 import std/[monotimes, os, algorithm, strformat]
 import shm_queue/[ring, segment]
+import ./bench_results
 
 const
   BlobLen = 48 ## representative RMDF-record-ish blob size
@@ -30,11 +31,11 @@ proc pctl(sorted: seq[int64]; p: float): int64 =
   let idx = int(p * float(sorted.len - 1) + 0.5)
   sorted[min(idx, sorted.len - 1)]
 
-proc reportLatency(label: string; lats: var seq[int64]) =
+proc reportLatency(label: string; lats: var seq[int64]): tuple[p50, p99: int64] =
+  ## Prints and returns the p50/p99 of `lats` (sorted in place).
   lats.sort()
-  let p50 = pctl(lats, 0.50)
-  let p99 = pctl(lats, 0.99)
-  echo &"  {label}: p50={p50}ns p99={p99}ns (samples={lats.len})"
+  result = (pctl(lats, 0.50), pctl(lats, 0.99))
+  echo &"  {label}: p50={result.p50}ns p99={result.p99}ns (samples={lats.len})"
 
 # --- single-producer / single-consumer, same thread ------------------------
 
@@ -74,7 +75,15 @@ proc benchSingle(nOps: int): float =
   result = float(nOps) / elapsed
   r.detach()
   echo &"single-producer: {result:.0f} ops/s over {nOps} ops in {elapsed:.3f}s"
-  reportLatency("single push+drain", lats)
+  let (p50, p99) = reportLatency("single push+drain", lats)
+  recordMetric("L1 ring single-producer push+drain throughput", "ops/s",
+    result, biggerIsBetter = true, samples = 1,
+    shape = &"one timed loop of {nOps} interleaved push+drain ops, {BlobLen}B blob")
+  let latShape = &"one push+drain pair, every {sampleEvery}th op of {nOps}, {BlobLen}B blob"
+  recordMetric("L1 ring single-producer push+drain latency p50", "ns",
+    float(p50), biggerIsBetter = false, samples = lats.len, shape = latShape)
+  recordMetric("L1 ring single-producer push+drain latency p99", "ns",
+    float(p99), biggerIsBetter = false, samples = lats.len, shape = latShape)
 
 # --- N producers (threads) + single consumer -------------------------------
 
@@ -131,6 +140,9 @@ proc benchNProducers(nThreads, perThread: int): float =
   let elapsed = float(nowNs() - t0) / 1e9
   result = float(total) / elapsed
   echo &"{nThreads}-producer: {result:.0f} ops/s over {total} ops in {elapsed:.3f}s (dropped={r.droppedCount()})"
+  recordMetric(&"L1 ring {nThreads}-producer push+drain throughput", "ops/s",
+    result, biggerIsBetter = true, samples = 1,
+    shape = &"one timed run of {total} ops, {nThreads} producer threads + 1 consumer, {BlobLen}B blob")
   r.detach()
 
 when isMainModule:

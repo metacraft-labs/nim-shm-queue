@@ -47,3 +47,24 @@ tests/test_downstream_lane.sh         # wiring, the broken-ring control, the cen
 
 Every layer has its own agnostic tests + benchmarks. See
 `reprobuild-specs/Shm-Queue-Library.md`.
+
+## CI
+
+Two workflows run on GitHub Actions:
+
+- **`.github/workflows/ci-reprobuild.yml`** — on the shared self-hosted
+  runners (Linux x64/arm64, macOS arm64, Windows x64/arm64): `repro build`
+  compiles every test and both benchmarks (the benchmarks only
+  compile-checked), and `repro test` runs every test.
+- **`.github/workflows/benchmark.yml`** — `just bench` on the dedicated
+  Linux x64 benchmark runner only. Each benchmark exits non-zero below the
+  ~946K ops/s throughput goal, so a miss fails the job. It runs nowhere else
+  because that runner is CPU-isolated with no other jobs beside it: on a
+  shared runner a miss could mean a busy neighbour rather than a slower
+  ring, and a verdict like that is noise. The results (`throughput.json`,
+  `latency.json` in github-action-benchmark format, and the full log with
+  the host's load and CPU count) are uploaded as an artifact; there is no
+  history tracking against earlier runs yet.
+
+Locally, `just bench` does the same and leaves the results in
+`bench-results/` (or `$SHMQ_BENCH_RESULTS_DIR`).

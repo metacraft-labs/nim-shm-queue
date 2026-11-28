@@ -13,6 +13,7 @@
 
 import std/[monotimes, os, algorithm, strformat]
 import shm_queue/[ring, typed_queue, binary_flavor]
+import ./bench_results
 
 type
   # A realistic small io-mon-ish record: a syscall/dep event.
@@ -34,9 +35,11 @@ proc pctl(sorted: seq[int64]; p: float): int64 =
   let idx = int(p * float(sorted.len - 1) + 0.5)
   sorted[min(idx, sorted.len - 1)]
 
-proc reportLatency(label: string; lats: var seq[int64]) =
+proc reportLatency(label: string; lats: var seq[int64]): tuple[p50, p99: int64] =
+  ## Prints and returns the p50/p99 of `lats` (sorted in place).
   lats.sort()
-  echo &"  {label}: p50={pctl(lats, 0.50)}ns p99={pctl(lats, 0.99)}ns (samples={lats.len})"
+  result = (pctl(lats, 0.50), pctl(lats, 0.99))
+  echo &"  {label}: p50={result.p50}ns p99={result.p99}ns (samples={lats.len})"
 
 proc sampleEvent(i: int): DepEvent =
   DepEvent(kind: uint8(i and 0x7), pid: uint32(1000 + (i and 0xFFFF)),
@@ -90,7 +93,15 @@ proc benchTyped(nOps: int): float =
   result = float(nOps) / elapsed
   q.detach()
   echo &"typed (encode+push+drain+decode): {result:.0f} ops/s over {nOps} ops in {elapsed:.3f}s"
-  reportLatency("typed push+drain", lats)
+  let (p50, p99) = reportLatency("typed push+drain", lats)
+  recordMetric("L2 typed encode+push+drain+decode throughput", "ops/s",
+    result, biggerIsBetter = true, samples = 1,
+    shape = &"one timed loop of {nOps} interleaved push+drain ops, DepEvent, ShmBinary")
+  let latShape = &"one push+drain pair, every {sampleEvery}th op of {nOps}, DepEvent, ShmBinary"
+  recordMetric("L2 typed push+drain latency p50", "ns",
+    float(p50), biggerIsBetter = false, samples = lats.len, shape = latShape)
+  recordMetric("L2 typed push+drain latency p99", "ns",
+    float(p99), biggerIsBetter = false, samples = lats.len, shape = latShape)
 
 # --- Layer-1 raw baseline: push+drain a precomputed blob of the same size ----
 
@@ -118,6 +129,9 @@ proc benchRawL1(nOps: int; blobLen: int): float =
   result = float(nOps) / elapsed
   r.detach()
   echo &"raw L1 (push+drain, {blobLen}B blob): {result:.0f} ops/s over {nOps} ops in {elapsed:.3f}s"
+  recordMetric("L2 baseline raw L1 push+drain throughput", "ops/s",
+    result, biggerIsBetter = true, samples = 1,
+    shape = &"one timed loop of {nOps} interleaved push+drain ops, {blobLen}B blob")
 
 when isMainModule:
   const Goal = 946_000.0
