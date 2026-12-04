@@ -13,10 +13,11 @@
 #
 #   nim-shm-lease is the one repository whose code imports shm_queue: its
 #   observation ring (src/shm_lease/obsring.nim) embeds Layer 1 through
-#   `EmbeddedRing`. io-mon and reprobuild still declare the dependency (flake
-#   inputs, sibling paths, locks) but import no shm_queue module: io-mon's
-#   dependency channel moved to nim-shm-gset and its ring was removed, and
-#   reprobuild's action-cache ring was retired. So:
+#   `EmbeddedRing`. io-mon and reprobuild import no shm_queue module: io-mon's
+#   dependency channel moved to nim-shm-gset and its ring was removed (io-mon
+#   no longer declares the dependency at all), and reprobuild's action-cache
+#   ring was retired (reprobuild still declares it: flake input, sibling
+#   paths, lock). So:
 #
 #   shm-lease  RUN. In this repository's own flake dev shell (nim-shm-lease
 #     has none; its repro.nim asks only for `nim >=2.0`), compiled with the
@@ -233,8 +234,8 @@ run_shm_lease() {
       bash -c '
         set -u
         flags=(--skipParentCfg --skipUserCfg --skipProjCfg --noNimblePath
-               --hints:off --threads:on --warning:BareExcept:off
-               --path:src --path:tests --path:"${DOWNSTREAM_QUEUE_SRC}" "${@:3}")
+                --hints:off --threads:on --warning:BareExcept:off
+                --path:src --path:tests --path:"${DOWNSTREAM_QUEUE_SRC}" "${@:3}")
         step() { local label="$1"; shift; local rc=0; "$@" || rc=$?; echo "downstream-step: ${rc} ${label}"; }
         for t in $1; do
           n="$(basename "$t" .nim)"

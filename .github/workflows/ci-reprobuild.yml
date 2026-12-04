@@ -151,9 +151,9 @@ jobs:
   #
   # nim-shm-lease is the consumer whose code imports shm_queue (its
   # observation ring embeds Layer 1); the driver runs its ring suites against
-  # this checkout. io-mon and reprobuild still declare the dependency but
-  # import no shm_queue module, so the driver checks that they still do not,
-  # and refuses by file name the day one does.
+  # this checkout. io-mon and reprobuild import no shm_queue module (io-mon
+  # no longer declares the dependency; reprobuild still does), so the driver
+  # checks that they still do not, and refuses by file name the day one does.
   #
   # CONSUMER REVISIONS. Each consumer is cloned at the head of its `dev`, the
   # line a nim-shm-queue pull request to `dev` is promoted beside. The head
