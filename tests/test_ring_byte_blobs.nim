@@ -18,6 +18,8 @@
 
 import std/[os, sets, unittest]
 import shm_queue/[ring, segment]
+import expected_failure
+import std/[monotimes, times]
 when shmSegmentSupported:
   import std/posix
 
@@ -371,6 +373,41 @@ suite "torn-write tolerance":
     check outBuf[0] == 5 and outBuf[1] == 6 and outBuf[2] == 7
     r.detach()
 
+  # A producer that stops between reserve and publish (dead, or alive and
+  # wedged, e.g. by a signal) must not stall the drain for good. Publishing a
+  # reserved record never blocks, so the ring's rule is a short, configurable
+  # publish deadline: past it the consumer skips the ticket, counts it in
+  # `dropped`, records its owner and continues. STRICT EXPECTED FAILURE
+  # (`expected_failure.nim`) while the drain waits at the slot for good. The
+  # stalled reservation is the raw `tail` bump the case above uses; when the
+  # slot format gains the owner-carrying reservation, the fixture reserves
+  # through it and the assertions stay as they are.
+  expectedFailure "a ticket left unpublished past the publish deadline is skipped and counted":
+    let path = freshPath("stuck")
+    defer: cleanup(path)
+    const cap = 8
+    var r = makeRing(path, cap, 16, TestBoot)
+    let base = r.seg.base
+    storeU64Release(base, HdrOffTail, 1)          # ticket 0 reserved, never published
+    check r.tryPush(@[byte 9, 9]) == prPushed     # ticket 1, published
+    check r.pendingCount() == 2
+    let droppedBefore = r.droppedCount()
+    var outBuf = newSeq[byte](16)
+    var outLen = 0
+    check r.tryDrainOne(outBuf, outLen) == drEmpty  # the stall is in place
+    # Generous against a deadline of milliseconds: the case is about "the drain
+    # moves at all".
+    let deadline = getMonoTime() + initDuration(seconds = 3)
+    var got = false
+    while getMonoTime() < deadline and not got:
+      got = r.tryDrainOne(outBuf, outLen) == drGot
+      if not got: sleep(10)
+    checkFixed got
+    if got:
+      checkFixed outLen == 2 and outBuf[0] == 9 and outBuf[1] == 9
+    checkFixed r.droppedCount() == droppedBefore + 1
+    r.detach()
+
 # --- detach + re-attach mid-stream -----------------------------------------
 
 suite "detach + re-attach mid-stream":
@@ -694,3 +731,5 @@ suite "segment file backing":
         check r.seg.isValid
         check allocatedBytes(path) >= size          # PRIMARY ASSERTION
         r.seg.detach()
+
+reportExpectedFailures()
