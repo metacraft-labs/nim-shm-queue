@@ -408,6 +408,35 @@ suite "torn-write tolerance":
     checkFixed r.droppedCount() == droppedBefore + 1
     r.detach()
 
+  # Ticket exhaustion is fail-closed (spec §1b "Counters never wrap"). Ticket
+  # 2^64 − 2 is the last one: its `ready` is 2^64 − 1 and `tail` ends there.
+  # A push that loads `tail` = 2^64 − 1 must be refused with the ring unchanged,
+  # because reserving it would publish `ready = 0` (the free marker) and wrap
+  # `tail` to 0, after which the drain's `head ≥ tail` reads the ring as empty.
+  # STRICT EXPECTED FAILURE (`expected_failure.nim`) while that push is
+  # accepted. The counters are planted directly: no ring reaches them by use.
+  expectedFailure "a push past the last ticket is refused and the counters do not wrap":
+    let path = freshPath("exhaust")
+    defer: cleanup(path)
+    var r = makeRing(path, 8, 16, TestBoot)
+    let base = r.seg.base
+    const last = high(uint64)
+    storeU64Release(base, HdrOffHead, last - 1)
+    storeU64Release(base, HdrOffTail, last - 1)
+    var outBuf = newSeq[byte](16)
+    var outLen = 0
+    # The last ticket works like any other.
+    check r.tryPush(@[byte 3, 4]) == prPushed
+    check r.tryDrainOne(outBuf, outLen) == drGot
+    check outLen == 2 and outBuf[0] == 3 and outBuf[1] == 4
+    check loadU64Acquire(base, HdrOffTail) == last
+    check loadU64Acquire(base, HdrOffHead) == last
+    # Past it, nothing is reserved.
+    checkFixed r.tryPush(@[byte 5, 6]) != prPushed
+    checkFixed loadU64Acquire(base, HdrOffTail) == last
+    checkFixed loadU64Acquire(base, HdrOffHead) == last
+    r.detach()
+
 # --- detach + re-attach mid-stream -----------------------------------------
 
 suite "detach + re-attach mid-stream":
