@@ -122,7 +122,9 @@ proc push*[T, Format](q: var TypedShmQueue[T, Format]; item: T): PushResult =
 proc tryDrainOne*[T, Format](q: var TypedShmQueue[T, Format];
     item: var T): DrainResult =
   ## Drain one blob from the ring and deserialize it via `Format` into `item`.
-  ## Returns `drEmpty` when nothing is ready; `drGot` when `item` was decoded.
+  ## Returns `drEmpty` when nothing is ready; `drGot` when `item` was decoded;
+  ## `drMalformed` when a producer stored a length past `maxBlobLen` (the
+  ## record was retired undecoded; count it as a drop, see `ring.tryDrainOne`).
   ## Decodes from the per-queue read buffer (no hot-path allocation for the
   ## drain itself; `T`'s own indirect fields allocate as the type requires).
   if not q.ring.isValid:

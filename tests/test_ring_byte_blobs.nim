@@ -4,12 +4,12 @@
 ## roundtrip at every boundary size, single-producer FIFO, wraparound past
 ## 2*cap, ring-full drop signalling (never overwriting an unread slot),
 ## multi-PROCESS producers (fork), multi-THREAD producers, boot-guard rejection,
-## version-mismatch attach, torn-write skipping, capacity edges, and detach /
-## re-attach mid-stream.
+## version-mismatch attach, torn-write skipping, capacity edges, a hostile
+## producer's forged record length, and detach / re-attach mid-stream.
 ##
 ## Platform scope. The ring's coordination (roundtrip, FIFO, wraparound, drop
-## signalling, capacity edges, torn writes, multi-thread producers, the
-## embedded ring) is platform-neutral and runs everywhere: over the
+## signalling, capacity edges, torn writes, the hostile producer, multi-thread
+## producers, the embedded ring) is platform-neutral and runs everywhere: over the
 ## cross-process file-backed segment where `shmSegmentSupported` (Linux,
 ## macOS), over a process-local segment elsewhere (Windows). The cases that
 ## exercise the cross-process segment itself (boot guard, on-disk header
@@ -435,6 +435,114 @@ suite "torn-write tolerance":
     checkFixed r.tryPush(@[byte 5, 6]) != prPushed
     checkFixed loadU64Acquire(base, HdrOffTail) == last
     checkFixed loadU64Acquire(base, HdrOffHead) == last
+    r.detach()
+
+# --- hostile producer --------------------------------------------------------
+#
+# The producers are untrusted (spec §1b, "The consumer does not trust the
+# producers"): any process that maps the ring can write any of its bytes, so a
+# PUBLISHED slot's `blobLen` can claim more than the slot holds. The drain must
+# retire such a record as `drMalformed` without copying it, so it can neither
+# hold every later record behind `head` for good (a consumer passing a
+# `maxBlobLen` buffer would otherwise get `drOverflowBuf` on every call) nor
+# make a consumer whose buffer is larger than `maxBlobLen` copy bytes from
+# beyond the slot. The hostile producer is simulated by rewriting the published
+# slot's `blobLen` word after an honest push, which is exactly what a hostile
+# process can do through its own mapping.
+
+proc forgeBlobLen(base: ShmBase; ringBase, cap, maxBlobLen: int;
+    ticket: int; forged: uint32) =
+  ## Overwrite the stored length of `ticket`'s (already published) slot.
+  let so = ringBase + ringSlotsBaseOffset() +
+    (ticket mod cap) * slotStrideFor(maxBlobLen)
+  storeU32Release(base, so + SlotOffBlobLen, forged)
+
+suite "hostile producer":
+  const
+    Cap = 4
+    MaxBlob = 32
+
+  test "control: well-formed records drain in order with a maxBlobLen buffer":
+    # The same fixture as the cases below, without the forgery: both records
+    # are delivered, so a failure below is the forged length and nothing else.
+    var region = newSeq[byte](embeddedRingSize(Cap, MaxBlob))
+    let r = initEmbeddedRing(cast[ShmBase](addr region[0]), 0, Cap, MaxBlob)
+    r.resetEmbeddedRing()
+    check r.tryPush(blobOf(8, 1)) == prPushed
+    check r.tryPush(blobOf(8, 2)) == prPushed
+    var buf = newSeq[byte](MaxBlob)
+    var outLen = 0
+    check r.tryDrainOne(buf, outLen) == drGot
+    check buf[0 ..< outLen] == blobOf(8, 1)
+    check r.tryDrainOne(buf, outLen) == drGot
+    check buf[0 ..< outLen] == blobOf(8, 2)
+    check r.pendingCount() == 0
+
+  test "a record longer than maxBlobLen is retired, not left at head":
+    var region = newSeq[byte](embeddedRingSize(Cap, MaxBlob))
+    let base = cast[ShmBase](addr region[0])
+    let r = initEmbeddedRing(base, 0, Cap, MaxBlob)
+    r.resetEmbeddedRing()
+    check r.tryPush(blobOf(8, 1)) == prPushed        # ticket 0, made hostile
+    check r.tryPush(blobOf(8, 2)) == prPushed        # ticket 1, well formed
+    forgeBlobLen(base, 0, Cap, MaxBlob, 0, uint32(MaxBlob * 1000))
+    var buf = newSeq[byte](MaxBlob)                  # the consumer's buffer
+    var outLen = 0
+    let first = r.tryDrainOne(buf, outLen)
+    check first == drMalformed
+    check outLen == 0
+    # The malformed ticket does not hold the well-formed one back.
+    let second = r.tryDrainOne(buf, outLen)
+    check second == drGot
+    check buf[0 ..< outLen] == blobOf(8, 2)
+    check r.pendingCount() == 0
+    # Retiring a malformed record is not a ring-full drop: the counter that
+    # producers bump on a full ring does not move. Counting it is the
+    # consumer's call (spec §1b).
+    check r.droppedCount() == 0
+
+  test "a buffer larger than maxBlobLen never receives bytes past the slot":
+    # The over-read half: with a buffer of 2*maxBlobLen, a forged length between
+    # maxBlobLen and the buffer's size passes the buffer check and, unchecked,
+    # copies the NEXT slot's bytes (or, for the last slot, bytes past the end
+    # of the ring). The consumer must get `drMalformed` and an untouched buffer.
+    var region = newSeq[byte](embeddedRingSize(Cap, MaxBlob))
+    let base = cast[ShmBase](addr region[0])
+    let r = initEmbeddedRing(base, 0, Cap, MaxBlob)
+    r.resetEmbeddedRing()
+    check r.tryPush(blobOf(MaxBlob, 1)) == prPushed
+    check r.tryPush(blobOf(MaxBlob, 2)) == prPushed
+    forgeBlobLen(base, 0, Cap, MaxBlob, 0, uint32(MaxBlob + 16))
+    var buf = newSeq[byte](2 * MaxBlob)
+    for i in 0 ..< buf.len: buf[i] = 0xEE
+    var outLen = 0
+    check r.tryDrainOne(buf, outLen) == drMalformed
+    check outLen == 0
+    var untouched = true
+    for x in buf:
+      if x != 0xEE: untouched = false
+    check untouched
+    check r.tryDrainOne(buf, outLen) == drGot
+    check buf[0 ..< outLen] == blobOf(MaxBlob, 2)
+
+  test "the segment-owning ring retires a malformed record the same way":
+    # `ShmRing` and `EmbeddedRing` share one drain; this pins the segment
+    # path too, at its own ring offset, over the shared or local segment.
+    let path = freshPath("hostile")
+    defer: cleanup(path)
+    var r = makeRing(path, Cap, MaxBlob, TestBoot)
+    check r.tryPush(blobOf(8, 1)) == prPushed
+    check r.tryPush(blobOf(8, 2)) == prPushed
+    forgeBlobLen(r.seg.base, HdrOffHead, Cap, MaxBlob, 0, high(uint32))
+    var buf = newSeq[byte](MaxBlob)
+    let (dr1, ol1) = drainInto(r, buf)
+    check dr1 == drMalformed
+    check ol1 == 0
+    let (dr2, ol2) = drainInto(r, buf)
+    check dr2 == drGot
+    check buf[0 ..< ol2] == blobOf(8, 2)
+    check r.pendingCount() == 0
+    check r.droppedCount() == 0
     r.detach()
 
 # --- detach + re-attach mid-stream -----------------------------------------
