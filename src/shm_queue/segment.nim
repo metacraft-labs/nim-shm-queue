@@ -255,8 +255,13 @@ when defined(linux):
   proc rawSyscall(n: clong): clong {.
     importc: "syscall", header: "<unistd.h>", varargs, discardable.}
   const
-    FUTEX_WAIT_PRIVATE = 128
-    FUTEX_WAKE_PRIVATE = 129
+    # The SHARED (non-`_PRIVATE`) operations: the waiter and the waker are
+    # different processes mapping the same segment, and a private futex is
+    # keyed to one address space, so a private wake never reaches a waiter in
+    # another process (it would wake only on its timeout). See futex(2),
+    # https://man7.org/linux/man-pages/man2/futex.2.html ("FUTEX_PRIVATE_FLAG").
+    FUTEX_WAIT = 0
+    FUTEX_WAKE = 1
 
   proc futexWaitHead*(base: ShmBase; expectedLow32: uint32;
       timeoutNs: int64) {.inline.} =
@@ -266,13 +271,17 @@ when defined(linux):
     var ts: Timespec
     ts.tv_sec = posix.Time(timeoutNs div 1_000_000_000)
     ts.tv_nsec = clong(timeoutNs mod 1_000_000_000)
+    # The kernel compares the word bit for bit, so the expected value is passed
+    # as its bit pattern: a checked conversion would raise `RangeDefect` for
+    # every low word >= 2^31.
     discard rawSyscall(SYS_futexNo, addr base[HdrOffHead],
-      cint(FUTEX_WAIT_PRIVATE), cint(expectedLow32), addr ts)
+      cint(FUTEX_WAIT), cast[cint](expectedLow32), addr ts)
 
-  proc futexWakeHead*(base: ShmBase) {.inline.} =
-    ## Wake every producer waiting on `head`.
-    discard rawSyscall(SYS_futexNo, addr base[HdrOffHead],
-      cint(FUTEX_WAKE_PRIVATE), cint(high(int32)))
+  proc futexWakeHead*(base: ShmBase): int {.inline, discardable.} =
+    ## Wake every producer waiting on `head`, in any process that maps the
+    ## segment. Returns how many waiters the kernel woke (0 on error).
+    max(0, int(rawSyscall(SYS_futexNo, addr base[HdrOffHead],
+      cint(FUTEX_WAKE), cint(high(int32)))))
 elif shmSegmentSupported:
   proc futexWaitHead*(base: ShmBase; expectedLow32: uint32;
       timeoutNs: int64) {.inline.} =
@@ -280,12 +289,16 @@ elif shmSegmentSupported:
       tv_nsec: clong(timeoutNs mod 1_000_000_000))
     var rem: Timespec
     discard nanosleep(ts, rem)
-  proc futexWakeHead*(base: ShmBase) {.inline.} = discard
+  proc futexWakeHead*(base: ShmBase): int {.inline, discardable.} =
+    ## No futex here: waiters poll on a timeout, so nobody is woken.
+    0
 else:
   proc futexWaitHead*(base: ShmBase; expectedLow32: uint32;
       timeoutNs: int64) {.inline.} =
     sleep(max(1, int(timeoutNs div 1_000_000)))
-  proc futexWakeHead*(base: ShmBase) {.inline.} = discard
+  proc futexWakeHead*(base: ShmBase): int {.inline, discardable.} =
+    ## No futex here: waiters poll on a timeout, so nobody is woken.
+    0
 
 # --- consumer-liveness token -----------------------------------------------
 #

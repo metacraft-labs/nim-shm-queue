@@ -170,6 +170,66 @@ suite "opBlockProducer: ticket exhaustion is fail-closed":
     r.markConsumerGone()
     r.detach()
 
+# --- parking at any `head` value, woken across processes ---------------------
+
+suite "opBlockProducer: a parked producer is woken across processes":
+  test "a producer parks with head's low word >= 2^31 and a drain wakes it":
+    # The producer parks on the LOW 32 bits of `head`. Those bits are an
+    # unsigned word, so a `head` whose low word is >= 2^31 must park like any
+    # other (a checked conversion to a signed int raised `RangeDefect` and
+    # killed the producer), and the park must be one the consumer's wake
+    # reaches from ANOTHER process (a process-private futex is keyed to one
+    # address space, so the consumer's wake found no waiter and the producer
+    # only woke on its 20 ms timeout). The producer is a forked child; the
+    # parent is the consumer. `head` is planted: 2^31 drains would take hours.
+    crossProcessSegmentOnly("the producer is a forked child of the consumer"):
+      let path = freshPath("park-high")
+      defer: cleanup(path)
+      const start = (1'u64 shl 31) + 5     # low word 0x8000_0005
+      var r = createBlockingRing(path, 1, 16, TestBoot)
+      check r.isValid
+      r.registerConsumer()
+      let base = r.seg.base
+      storeU64Release(base, HdrOffHead, start)
+      storeU64Release(base, HdrOffTail, start)
+      check r.tryPush(@[byte 1]) == prPushed          # the ring is now full
+
+      let child = fork()
+      if child == 0:
+        # Must park (full ring, live consumer), be woken, and take the slot.
+        quitChild(if r.tryPush(@[byte 2]) == prPushed: 0 else: 3)
+
+      # Wait until the child has registered as a waiter: it is then at, or
+      # about to enter, the futex wait.
+      let t0 = epochTime()
+      while loadU64Acquire(base, HdrOffWaiters) == 0 and epochTime() - t0 < 10.0:
+        sleep(1)
+      check loadU64Acquire(base, HdrOffWaiters) > 0
+      when defined(linux):
+        # The consumer's own wake must reach the parked producer. Retry while
+        # the child is between registering and sleeping (or re-parking after a
+        # timeout); a wake keyed to the wrong address space never counts one.
+        var woken = 0
+        let t1 = epochTime()
+        while woken == 0 and epochTime() - t1 < 5.0:
+          woken = futexWakeHead(base)
+          if woken == 0: sleep(1)
+        check woken >= 1
+      # Free the slot; the drain wakes the waiter and the child pushes.
+      var outBuf = newSeq[byte](16)
+      var outLen = 0
+      check r.tryDrainOne(outBuf, outLen) == drGot
+      check outLen == 1 and outBuf[0] == 1
+      var status: cint
+      check waitpid(child, status, 0) == child
+      check WIFEXITED(status) and WEXITSTATUS(status) == 0
+      check r.tryDrainOne(outBuf, outLen) == drGot
+      check outLen == 1 and outBuf[0] == 2
+      check loadU64Acquire(base, HdrOffHead) == start + 2
+      check r.droppedCount() == 0
+      r.markConsumerGone()
+      r.detach()
+
 # --- LF-1: zero loss under backpressure, many processes, tiny ring ---------
 
 suite "opBlockProducer: zero loss under backpressure (LF-1)":
