@@ -124,6 +124,52 @@ suite "opBlockProducer: dead consumer fails fast (LF-4)":
       check r.droppedCount() == 0    # never a drop
       r.detach()
 
+# --- ticket exhaustion (spec §1b "Counters never wrap") ----------------------
+
+suite "opBlockProducer: ticket exhaustion is fail-closed":
+  test "a push past the last ticket returns prExhausted, never wraps or waits":
+    # The blocking producer has its own reservation loop, so it carries the
+    # same boundary rule as the drop ring: at `tail` = 2^64 − 1 it returns
+    # `prExhausted` with the ring unchanged. Before the fix it reserved the
+    # ticket, published `ready = 0` and wrapped `tail` to 0, losing the record.
+    # (The ring is not full here: a full ring with a live consumer would make
+    # the unfixed producer park indefinitely, so the reproduction would hang
+    # rather than fail. The full-and-exhausted ordering is pinned on the drop
+    # ring in `test_ring_byte_blobs.nim`, which shares the check's position.)
+    let path = freshPath("exhaust")
+    defer: cleanup(path)
+    const
+      cap = 2
+      last = high(uint64)
+    when shmSegmentSupported:
+      var r = createBlockingRing(path, cap, 16, TestBoot)
+    else:
+      var r = createLocalBlockingRing(cap, 16, TestBoot)
+    check r.isValid
+    r.registerConsumer()
+    let base = r.seg.base
+    storeU64Release(base, HdrOffHead, last - 1)
+    storeU64Release(base, HdrOffTail, last - 1)
+    var outBuf = newSeq[byte](16)
+    var outLen = 0
+    # The last ticket works like any other.
+    check r.tryPush(@[byte 7, 8]) == prPushed
+    check loadU64Acquire(base, HdrOffTail) == last
+    # Past it, refused without reserving, writing, dropping or waiting.
+    check r.tryPush(@[byte 9]) == prExhausted
+    check loadU64Acquire(base, HdrOffTail) == last
+    check loadU64Acquire(base, HdrOffHead) == last - 1
+    check loadU64Acquire(base, HdrOffWaiters) == 0
+    check r.droppedCount() == 0
+    check r.tryDrainOne(outBuf, outLen) == drGot
+    check outLen == 2 and outBuf[0] == 7 and outBuf[1] == 8
+    check r.tryDrainOne(outBuf, outLen) == drEmpty
+    check loadU64Acquire(base, HdrOffHead) == last
+    check r.tryPush(@[byte 10]) == prExhausted
+    check loadU64Acquire(base, HdrOffTail) == last
+    r.markConsumerGone()
+    r.detach()
+
 # --- LF-1: zero loss under backpressure, many processes, tiny ring ---------
 
 suite "opBlockProducer: zero loss under backpressure (LF-1)":

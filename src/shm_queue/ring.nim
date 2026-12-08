@@ -64,6 +64,10 @@ type
     prOversize     ## blob longer than the segment's `maxBlobLen`: ring unchanged
     prConsumerGone ## `opBlockProducer` only: waited, but the consumer is dead/
                    ## absent (liveness token) — fail fast, never hang (LF-4)
+    prExhausted    ## `tail` is 2^64 − 1: the tickets are used up. Nothing was
+                   ## reserved or written and no drop was counted; the segment
+                   ## must be recreated (`Shm-Queue-Library.md` §1b, "Counters
+                   ## never wrap")
 
   DrainResult* = enum
     drEmpty       ## nothing to drain (empty ring, or head slot not yet published)
@@ -145,6 +149,12 @@ proc detach*(r: var ShmRing) =
 # region — e.g. reprobuild's action-cache control region) delegate here, so
 # exactly ONE copy of the coordination code exists.
 
+const LastTail = high(uint64)
+  ## The `tail` value after the last ticket (2^64 − 2) is reserved. Reserving
+  ## ticket 2^64 − 1 would publish `ready = 0` (the free marker) and wrap `tail`
+  ## to 0, below `head`, so the drain would read the ring as empty for good.
+  ## A push that loads this `tail` is refused with `prExhausted` instead.
+
 func slotOffAt(ringBase, cap, maxBlobLen: int; ticket: uint64): int {.inline.} =
   ringBase + ringSlotsBaseOffset() +
     int(ticket mod uint64(cap)) * slotStrideFor(maxBlobLen)
@@ -155,6 +165,9 @@ proc pushBlob(base: ShmBase; ringBase, cap, maxBlobLen: int;
     return prOversize
   var tail = loadU64Acquire(base, ringBase + RingOffTail)
   while true:
+    # Checked on every iteration, because a failed CAS refreshes `tail`.
+    if tail == LastTail:
+      return prExhausted
     let head = loadU64Acquire(base, ringBase + RingOffHead)
     if tail - head >= uint64(cap):
       # Ring full. Re-check tail once (it may have advanced under us) before
@@ -241,6 +254,10 @@ proc pushBlobBlocking(base: ShmBase; cap, maxBlobLen: int;
   var tail = loadU64Acquire(base, HdrOffTail)
   var spins = 0
   while true:
+    # Checked on every iteration, before the full test: every path that loops
+    # back (a failed CAS, a spin, a wake) has reloaded `tail`.
+    if tail == LastTail:
+      return prExhausted
     let head = loadU64Acquire(base, HdrOffHead)
     if tail - head >= uint64(cap):
       # Ring full. Never drop: wait for the consumer to free a slot, but only
@@ -294,6 +311,9 @@ proc tryPush*[p: static OverflowPolicy](r: var ShmRing[p];
   ## slot). `opBlockProducer`: a full ring makes the producer WAIT for a slot
   ## (never drop) while the consumer is alive, returning `prConsumerGone` if
   ## the consumer is dead/absent (never a hang — LF-4).
+  ##
+  ## Either policy returns `prExhausted`, with the ring unchanged and no drop
+  ## counted, once `tail` has reached 2^64 − 1 (the tickets are used up).
   if not r.seg.isValid:
     return prOversize
   when p == opDropSignalled:

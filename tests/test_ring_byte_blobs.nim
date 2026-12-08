@@ -410,12 +410,12 @@ suite "torn-write tolerance":
 
   # Ticket exhaustion is fail-closed (spec §1b "Counters never wrap"). Ticket
   # 2^64 − 2 is the last one: its `ready` is 2^64 − 1 and `tail` ends there.
-  # A push that loads `tail` = 2^64 − 1 must be refused with the ring unchanged,
-  # because reserving it would publish `ready = 0` (the free marker) and wrap
-  # `tail` to 0, after which the drain's `head ≥ tail` reads the ring as empty.
-  # STRICT EXPECTED FAILURE (`expected_failure.nim`) while that push is
-  # accepted. The counters are planted directly: no ring reaches them by use.
-  expectedFailure "a push past the last ticket is refused and the counters do not wrap":
+  # A push that loads `tail` = 2^64 − 1 must be refused with `prExhausted` and
+  # the ring unchanged, because reserving it would publish `ready = 0` (the
+  # free marker) and wrap `tail` to 0, after which the drain's `head ≥ tail`
+  # reads the ring as empty and the record is lost. The counters are planted
+  # directly: no ring reaches them by use.
+  test "a push past the last ticket is refused and the counters do not wrap":
     let path = freshPath("exhaust")
     defer: cleanup(path)
     var r = makeRing(path, 8, 16, TestBoot)
@@ -431,10 +431,47 @@ suite "torn-write tolerance":
     check outLen == 2 and outBuf[0] == 3 and outBuf[1] == 4
     check loadU64Acquire(base, HdrOffTail) == last
     check loadU64Acquire(base, HdrOffHead) == last
-    # Past it, nothing is reserved.
-    checkFixed r.tryPush(@[byte 5, 6]) != prPushed
-    checkFixed loadU64Acquire(base, HdrOffTail) == last
-    checkFixed loadU64Acquire(base, HdrOffHead) == last
+    # Past it, nothing is reserved, nothing is written and no drop is counted.
+    check r.tryPush(@[byte 5, 6]) == prExhausted
+    check loadU64Acquire(base, HdrOffTail) == last
+    check loadU64Acquire(base, HdrOffHead) == last
+    check r.droppedCount() == 0
+    check r.tryDrainOne(outBuf, outLen) == drEmpty
+    # Refused again on every later attempt: the state is not transient.
+    check r.tryPush(@[byte 7]) == prExhausted
+    check loadU64Acquire(base, HdrOffTail) == last
+    r.detach()
+
+  test "exhaustion is refused even when the ring is also full":
+    # `tail` = 2^64 − 1 with `head` a full ring behind it. The exhaustion
+    # check comes before the full test, so the push is `prExhausted`, not a
+    # drop: the drop counter stays at 0 and every unread record survives.
+    let path = freshPath("exhaust-full")
+    defer: cleanup(path)
+    const cap = 4
+    var r = makeRing(path, cap, 16, TestBoot)
+    let base = r.seg.base
+    const last = high(uint64)
+    storeU64Release(base, HdrOffHead, last - 1 - cap)
+    storeU64Release(base, HdrOffTail, last - 1 - cap)
+    for i in 0 ..< cap:
+      check r.tryPush(@[byte(i)]) == prPushed
+    check loadU64Acquire(base, HdrOffTail) == last - 1
+    var outBuf = newSeq[byte](16)
+    var outLen = 0
+    check r.tryDrainOne(outBuf, outLen) == drGot  # frees one slot
+    check outBuf[0] == 0
+    check r.tryPush(@[byte 9]) == prPushed         # the last ticket
+    check loadU64Acquire(base, HdrOffTail) == last
+    check r.tryPush(@[byte 10]) == prExhausted     # full AND exhausted
+    check r.droppedCount() == 0
+    for i in 1 ..< cap:
+      check r.tryDrainOne(outBuf, outLen) == drGot
+      check outLen == 1 and outBuf[0] == byte(i)
+    check r.tryDrainOne(outBuf, outLen) == drGot
+    check outLen == 1 and outBuf[0] == 9
+    check r.tryDrainOne(outBuf, outLen) == drEmpty
+    check loadU64Acquire(base, HdrOffHead) == last
     r.detach()
 
 # --- hostile producer --------------------------------------------------------
@@ -831,6 +868,33 @@ suite "EmbeddedRing over a caller-owned region":
       discard munmap(p, regionSize)
     else:
       deallocShared(p)
+
+suite "EmbeddedRing ticket exhaustion":
+  test "an embedded ring refuses a push past the last ticket":
+    # `EmbeddedRing` shares `pushBlob` with the segment-owning ring, so the
+    # boundary rule of spec §1b holds for it too. Its ring header sits at a
+    # non-zero `ringBase` here so the planted counters are its own.
+    const
+      cap = 4
+      maxBlob = 16
+      ringBase = 64
+      last = high(uint64)
+    var region = newSeq[byte](ringBase + embeddedRingSize(cap, maxBlob))
+    let base = cast[ShmBase](addr region[0])
+    let er = initEmbeddedRing(base, ringBase, cap, maxBlob)
+    er.resetEmbeddedRing()
+    storeU64Release(base, ringBase + RingOffHead, last - 1)
+    storeU64Release(base, ringBase + RingOffTail, last - 1)
+    var outBuf = newSeq[byte](maxBlob)
+    var outLen = 0
+    check er.tryPush(@[byte 1, 2]) == prPushed
+    check er.tryDrainOne(outBuf, outLen) == drGot
+    check outLen == 2 and outBuf[0] == 1 and outBuf[1] == 2
+    check er.tryPush(@[byte 3]) == prExhausted
+    check loadU64Acquire(base, ringBase + RingOffTail) == last
+    check loadU64Acquire(base, ringBase + RingOffHead) == last
+    check er.droppedCount() == 0
+    check er.tryDrainOne(outBuf, outLen) == drEmpty
 
 suite "segment file backing":
   test "a created ring's file is backed with storage, not left sparse":

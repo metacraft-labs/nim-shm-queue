@@ -96,7 +96,8 @@ proc push*[T, Format](q: var TypedShmQueue[T, Format]; item: T): PushResult =
   ## push the encoded bytes onto the ring. Returns `prOversize` (ring UNCHANGED)
   ## when the serialized value is longer than `maxBlobLen`, so the caller can fall
   ## back; `prDropped` when the ring is full (SIGNALLED via the drop counter);
-  ## `prPushed` on success.
+  ## `prExhausted` when the ring's tickets are used up (ring UNCHANGED, no drop
+  ## counted; the segment must be recreated); `prPushed` on success.
   ##
   ## No hot-path heap allocation in steady state: `item` is serialized with
   ## `serialization`'s stream `writeValue` into a REUSED `memoryOutput` whose
