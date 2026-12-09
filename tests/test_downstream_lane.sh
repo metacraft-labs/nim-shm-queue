@@ -207,9 +207,12 @@ census_case from-import refuse '  from shm_queue/ring import EmbeddedRing'
 census_case import-block refuse $'import\n  std/os,\n  shm_queue/[ring, segment]'
 census_case import-block-later-on-line refuse $'import\n  std/os,\n  std/strutils, shm_queue/ring'
 census_case when-guarded-import refuse 'when defined(linux): import shm_queue/ring'
+census_case when-guarded-string-condition refuse 'when compileOption("threads"): import shm_queue/ring'
+census_case import-block-pkg-group refuse $'import\n  std/os,\n  std/strutils, pkg/[chronos, shm_queue/segment]'
 census_case via-shm-lease-obsring refuse 'import shm_lease/[anchor, obsring]'
 census_case via-shm-lease-umbrella refuse 'import shm_lease'
 census_case comment-and-string accept $'# shm_queue/ring was the old transport\nconst marker = "shm_queue.nim"\nimport shm_lease/anchor'
+census_case indented-statement-and-guarded-string accept $'proc f() =\n  echo a, shm_queue\nwhen true: echo "x: import shm_queue/ring"\nwhen defined(linux): import std/os # shm_queue\nwhen hostOS == "linux": echo "y: import shm_queue"'
 
 if [[ "${failures}" -gt 0 ]]; then
   echo "downstream-lane: FAIL (${failures})"

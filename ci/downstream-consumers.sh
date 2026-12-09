@@ -135,19 +135,38 @@ describe() {
 #   * an `import` / `from` / `include` / `export` line naming the module
 #     (`import shm_queue/ring`, `import pkg/shm_queue`, `from shm_queue/ring
 #     import …`, `import shm_lease/[anchor, obsring]`, `import shm_lease`);
-#   * an indented continuation line of a multi-line import block that starts
-#     with the module (`  shm_queue/[ring, segment],`).
-# Comments (`#` before the name) and string literals on other lines are not
-# imports and do not match. A library other than nim-shm-lease that re-exports
-# shm_queue would be missed; nim-shm-lease is the only one that embeds it.
+#   * the same statement after a `when` / `elif` condition or an `else` on
+#     the same line (`when defined(linux): import shm_queue/ring`,
+#     `when compileOption("threads"): import shm_queue`);
+#   * an indented line of a multi-line import block on which any
+#     comma-separated entry names the module (`  shm_queue/[ring, segment],`,
+#     `  std/strutils, shm_queue/ring`). The entries before it must look like
+#     module paths (`std/os`, `pkg/x`, `a/[b, c]`, `x as y`), so an ordinary
+#     indented statement such as `  echo a, shm_queue` is not a block line.
+# The module may also stand in a `pkg/[…]` group (`pkg/[chronos, shm_queue]`).
+# Comments (`#` before the name) and string literals are not imports and do
+# not match: a `when` condition may hold only whole string literals, and a
+# block line's earlier entries none. A library other than nim-shm-lease that re-exports shm_queue would be
+# missed; nim-shm-lease is the only one that embeds it.
 # Portable ERE (no \b), because the macOS leg may run the BSD tools.
 importers_in() {
   local dir="$1"
   local w='[^A-Za-z0-9_]'
-  local q="(pkg/)?shm_queue(${w}|$)"
-  local l="(pkg/)?shm_lease(/obsring(${w}|$)|/\\[[^]]*obsring|[^A-Za-z0-9_/]|$)"
-  local stmt="^[[:space:]]*(import|from|include|export)[[:space:]]+([^#]*[^A-Za-z0-9_/.])?(${q}|${l})"
-  local cont="^[[:space:]]+(${q}|${l})"
+  # `pkg/`, or a `pkg/[…]` group with the module after its `[` or a comma.
+  local p="(pkg/(\\[([^]#\"]*,)?[[:space:]]*)?)?"
+  local q="${p}shm_queue(${w}|$)"
+  local l="${p}shm_lease(/obsring(${w}|$)|/\\[[^]]*obsring|[^A-Za-z0-9_/]|$)"
+  # A `when cond:` / `elif cond:` / `else:` prefix on the import's own line.
+  # Outside whole string literals (`"…"`, with `\"` escapes) the condition
+  # may not hold `#` or `"`, so a comment or a string literal that happens to
+  # contain `: import shm_queue` is not taken for one.
+  local str='"([^"\\]|\\.)*"'
+  local guard="((when|elif)[[:space:]]([^#\"]|${str})*:|else[[:space:]]*:)[[:space:]]*"
+  local stmt="^[[:space:]]*(${guard})?(import|from|include|export)[[:space:]]+([^#]*[^A-Za-z0-9_/.])?(${q}|${l})"
+  # One entry of an import block that is not the module: a module path,
+  # optionally a `/[a, b]` group and an `as` alias, then a comma.
+  local entry="[A-Za-z0-9_./]+(\[[^]#\"]*\])?([[:space:]]+as[[:space:]]+[A-Za-z0-9_]+)?[[:space:]]*,[[:space:]]*"
+  local cont="^[[:space:]]+(${entry})*(${q}|${l})"
   (
     cd "${dir}"
     git ls-files -z -- '*.nim' '*.nims' '*.nimble' |
