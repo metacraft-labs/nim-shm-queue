@@ -96,7 +96,8 @@ proc push*[T, Format](q: var TypedShmQueue[T, Format]; item: T): PushResult =
   ## push the encoded bytes onto the ring. Returns `prOversize` (ring UNCHANGED)
   ## when the serialized value is longer than `maxBlobLen`, so the caller can fall
   ## back; `prDropped` when the ring is full (SIGNALLED via the drop counter);
-  ## `prPushed` on success.
+  ## `prExhausted` when the ring's tickets are used up (ring UNCHANGED, no drop
+  ## counted; the segment must be recreated); `prPushed` on success.
   ##
   ## No hot-path heap allocation in steady state: `item` is serialized with
   ## `serialization`'s stream `writeValue` into a REUSED `memoryOutput` whose
@@ -122,7 +123,9 @@ proc push*[T, Format](q: var TypedShmQueue[T, Format]; item: T): PushResult =
 proc tryDrainOne*[T, Format](q: var TypedShmQueue[T, Format];
     item: var T): DrainResult =
   ## Drain one blob from the ring and deserialize it via `Format` into `item`.
-  ## Returns `drEmpty` when nothing is ready; `drGot` when `item` was decoded.
+  ## Returns `drEmpty` when nothing is ready; `drGot` when `item` was decoded;
+  ## `drMalformed` when a producer stored a length past `maxBlobLen` (the
+  ## record was retired undecoded; count it as a drop, see `ring.tryDrainOne`).
   ## Decodes from the per-queue read buffer (no hot-path allocation for the
   ## drain itself; `T`'s own indirect fields allocate as the type requires).
   if not q.ring.isValid:

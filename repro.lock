@@ -3,7 +3,12 @@ schema = "reprobuild.solved-graph-lock.v3"
 [lock]
 platform = "amd64-linux"
 optimal = false
-inputs_digest = "fnv1a64:4fd78348e0ff1633"
+inputs_digest = "fnv1a64:520031449cb13315"
 variants = []
-packages = [{ name = "gcc", version = "12.0.0", source = "gcc", selection = "selected" }, { name = "nim", version = "2.0.0", source = "nim", selection = "selected" }, { name = "shm_queue", version = "0.1.0", source = "shm_queue", selection = "selected" }]
-deps = [{ name = "nim-shm-queue", self = "true", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-shm-queue", ref = "agents-to-dev-2026-10-03", revision = "58052184da5ca04643a699e9a216e900a3ea0721", integrity = "git-sha1:58052184da5ca04643a699e9a216e900a3ea0721", version = "", visibility = "public", participation = "", depends = "reprobuild", tags = "" }, { name = "reprobuild", coord_kind = "vcs", url = "https://github.com/metacraft-labs/reprobuild", ref = "agents", revision = "a99fdbe2426e665a61620b8145aae58f612a6f94", integrity = "git-sha1:a99fdbe2426e665a61620b8145aae58f612a6f94", version = "", visibility = "public", participation = "", depends = "", tags = "" }]
+packages = [{ name = "bash", version = "4.0.0", source = "bash", selection = "selected" }, { name = "gcc", version = "12.0.0", source = "gcc", selection = "selected" }, { name = "just", version = "1.0.0", source = "just", selection = "selected" }, { name = "mkdir", version = "1.0.0", source = "mkdir", selection = "selected" }, { name = "nim", version = "2.0.0", source = "nim", selection = "selected" }, { name = "shm_queue", version = "0.1.0", source = "shm_queue", selection = "selected" }, { name = "tee", version = "1.0.0", source = "tee", selection = "selected" }]
+deps = [
+  { name = "nim-shm-queue", self = "true", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-shm-queue", revision = "b4dcc788192d204e3bdcfe5d13f86da1ad19ed8e", integrity = "git-sha1:b4dcc788192d204e3bdcfe5d13f86da1ad19ed8e", version = "", visibility = "public", participation = "", depends = "reprobuild", tags = "" },
+  # The entry above is this repository itself; its revision changes on every landing,
+  # so it is kept apart from the pins below and a merge that moves one of them never touches it.
+  { name = "reprobuild", coord_kind = "vcs", url = "https://github.com/metacraft-labs/reprobuild", revision = "fc789981f21ac6483eff168902d55de7fd128683", integrity = "git-sha1:fc789981f21ac6483eff168902d55de7fd128683", version = "", visibility = "public", participation = "", depends = "", tags = "" }
+]

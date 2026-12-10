@@ -2,11 +2,16 @@
 ##
 ## Recipe taxonomy (per `codetracer-specs/Repo-Requirements.md`):
 ##   * Top-level aggregates: `build`, `test`, `lint`, `format` / `fmt`.
-##   * `test` runs the L1 (byte-blob ring) + L2 (typed `(T, Format)`
-##     spectrum) suites — the same two files `nimble test` runs, wired
-##     with the sibling `serialization`/`faststreams`/`stew` src paths L2
-##     needs. `test-unit` is the L1 corner-case suite; `test-integration`
-##     the L2 cross-process typed-roundtrip suite.
+##     `build` and `test` run `repro build` / `repro test`: the graph in
+##     `repro.nim` builds and runs the L1 (byte-blob ring) + L2 (typed
+##     `(T, Format)` spectrum) suites. `test-unit` is the L1 corner-case suite
+##     and `test-integration` the L2 cross-process typed-roundtrip suite, each
+##     run directly with the compiler (wired with the sibling
+##     `serialization`/`faststreams`/`stew` src paths L2 needs) for a quick
+##     edit loop.
+##   * `bench` builds and runs the throughput benchmarks; each exits non-zero
+##     below the spec's goal. CI runs it only on the dedicated benchmark
+##     runner (`.github/workflows/benchmark.yml`), never inside `repro test`.
 ##   * `lint` is `nim check` over the umbrella + submodules + the test
 ##     files. `flake.nix` formatting is checked by the committed pre-commit
 ##     config's `nixfmt` hook.
@@ -54,25 +59,19 @@ srz-paths := ```
 
 # --- Default targets (per Repo-Requirements.md) ---
 
-# Build: compile all four tracked test modules without executing them.
+# Build: compile all five tracked test modules without executing them, through
+# the reprobuild graph (`repro.nim`). CI runs the same command.
 build:
-    @mkdir -p test-logs
-    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_ring_byte_blobs_r {{src-paths}} -d:release \
-        -o:test-logs/test_ring_byte_blobs \
-        tests/test_ring_byte_blobs.nim 2>&1 | tee test-logs/build.log
-    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_typed_queue_nim_spectrum_r {{src-paths}} {{srz-paths}} -d:release \
-        -o:test-logs/test_typed_queue_nim_spectrum \
-        tests/test_typed_queue_nim_spectrum.nim 2>&1 | tee -a test-logs/build.log
+    repro build
 
-    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_ring_block_producer_r {{src-paths}} -d:release \
-        -o:test-logs/test_ring_block_producer \
-        tests/test_ring_block_producer.nim 2>&1 | tee -a test-logs/build.log
-    nim c {{nim-flags}} --nimcache:{{nimcache}}/tests/test_nimcache_is_worktree_local_r {{src-paths}} -d:release \
-        -o:test-logs/test_nimcache_is_worktree_local \
-        tests/test_nimcache_is_worktree_local.nim 2>&1 | tee -a test-logs/build.log
+# Test: run the complete five-module corpus through `repro test` (the `test`
+# collection of `repro.nim`: one build edge and one execute edge per module,
+# the same five files `nimble test` runs).
+test:
+    repro test
 
-# Test: run the complete four-module corpus, matching nimble test.
-test: test-unit test-integration
+# The two recipes below run one layer directly with the compiler, for a quick
+# edit loop. They are not the build or test entry points.
 
 # L1 (SHM-QUEUE-L1): byte-blob MPSC ring coordination corner cases.
 test-unit:
@@ -84,6 +83,8 @@ test-unit:
 
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_ring_block_producer_d {{src-paths}} \
         tests/test_ring_block_producer.nim 2>&1 | tee -a test-logs/test-unit.log
+    nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_bench_runs_in_ci_d {{src-paths}} \
+        tests/test_bench_runs_in_ci.nim 2>&1 | tee -a test-logs/test-unit.log
 
 # L2 (SHM-QUEUE-L2): typed `(T, Format)` spectrum + cross-process roundtrip.
 test-integration:
@@ -101,13 +102,33 @@ bench-check:
         -o:test-logs/bench_typed_queue \
         benchmarks/bench_typed_queue.nim 2>&1 | tee -a test-logs/bench-check.log
 
-# Run the benchmarks (release + threads).
+# Run the benchmarks (release + threads). Each exits non-zero below the
+# spec's throughput goal, and the script's `pipefail` carries that exit
+# through the `| tee`, so a goal miss fails the recipe. Results land in
+# `$SHMQ_BENCH_RESULTS_DIR` (default `bench-results/`): `throughput.json`
+# (bigger is better) and `latency.json` (smaller is better) in
+# github-action-benchmark format, and `bench.log`, the full printed output
+# with the host it ran on. CI runs this only on the dedicated benchmark runner
+# (`.github/workflows/benchmark.yml`); a verdict from a shared host is noise.
 bench: bench-check
-    @mkdir -p test-logs
-    ./test-logs/bench_ring_throughput
-    ./test-logs/bench_typed_queue
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export SHMQ_BENCH_RESULTS_DIR="${SHMQ_BENCH_RESULTS_DIR:-bench-results}"
+    mkdir -p "$SHMQ_BENCH_RESULTS_DIR"
+    # The helper appends, so results from an earlier run must not survive.
+    rm -f "$SHMQ_BENCH_RESULTS_DIR"/*.json
+    log="$SHMQ_BENCH_RESULTS_DIR/bench.log"
+    {
+      echo "host: $(uname -srm)"
+      echo "cpus: $(nproc)"
+      if [ -r /proc/loadavg ]; then echo "loadavg: $(cat /proc/loadavg)"; fi
+      echo
+    } 2>&1 | tee "$log"
+    ./test-logs/bench_ring_throughput 2>&1 | tee -a "$log"
+    echo | tee -a "$log"
+    ./test-logs/bench_typed_queue 2>&1 | tee -a "$log"
 
-# Lint: nim check over the umbrella and all four tracked test modules.
+# Lint: nim check over the umbrella and all five tracked test modules.
 lint: lint-nim
 
 lint-nim:
@@ -130,6 +151,8 @@ lint-nim:
         tests/test_ring_block_producer.nim 2>&1 | tee -a test-logs/lint-nim.log
     nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_nimcache_is_worktree_local_check {{src-paths}} \
         tests/test_nimcache_is_worktree_local.nim 2>&1 | tee -a test-logs/lint-nim.log
+    nim check {{nim-flags}} --nimcache:{{nimcache}}/tests/test_bench_runs_in_ci_check {{src-paths}} \
+        tests/test_bench_runs_in_ci.nim 2>&1 | tee -a test-logs/lint-nim.log
 
 # Format: nimpretty when available.
 format: format-nim
@@ -145,7 +168,7 @@ format-nim:
 bump-version version:
     printf '%s\n' "{{version}}" > version.txt
 
-# Clean test-logs + built binaries.
+# Clean test-logs, benchmark results + built binaries.
 clean:
-    rm -rf test-logs .nimcache
+    rm -rf test-logs bench-results .nimcache
     find tests benchmarks -maxdepth 1 -type f -executable -not -name "*.nim" -delete

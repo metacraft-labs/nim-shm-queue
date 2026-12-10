@@ -1,0 +1,116 @@
+name: Benchmark
+
+# Runs `just bench`: the Layer-1 ring and Layer-2 typed-queue throughput
+# benchmarks. Each benchmark exits non-zero when its throughput falls below
+# the ~946K ops/s goal, and Shm-Queue-Library.md §4 asks for exactly that to
+# be a gate ("fail the bench if below goal (CI-gate-able)"). So a goal miss
+# fails this job; nothing here softens it.
+#
+# The job runs on the dedicated benchmark runner, `[linux, x64, benchmark]`:
+# a single, CPU-isolated instance with no co-tenancy, so a miss means the ring
+# regressed rather than that a neighbour was busy. The selector must not
+# contain `self-hosted`: that runner registers with no default labels, and a
+# job asking for one would never be scheduled. `linux, x64` keep it off the
+# macOS benchmark runner. See metacraft-dev-guidelines
+# `policies/continuous-benchmarking.md` §4. This is also why the run is not an
+# execute edge in `repro test`, which runs on the shared runners of
+# `ci-reprobuild.yml` (see the header of `repro.nim`).
+#
+# Results: `bench-results/throughput.json` (bigger is better) and
+# `bench-results/latency.json` (smaller is better), in github-action-benchmark
+# format with the host's load average and CPU count in every entry's `extra`,
+# plus `bench-results/bench.log`, are uploaded as an artifact. History tracking
+# through github-action-benchmark is not wired: this repository has no
+# `gh-pages` branch to hold a baseline. Until it does, the artifact and the
+# hard goal gate are the whole signal; there is no regression alerting
+# against earlier runs.
+
+on:
+  push:
+    branches: [dev, stable]
+    # What the benchmarks' binaries and their environment are built from.
+    # Keep the two lists identical.
+    paths:
+      - "src/**"
+      - "benchmarks/**"
+      - "Justfile"
+      - "config.nims"
+      - "shm_queue.nimble"
+      - "repro.nim"
+      - "repro.lock"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/benchmark.yml"
+      - ".github/sibling-repos"
+  pull_request:
+    branches: [dev, stable]
+    paths:
+      - "src/**"
+      - "benchmarks/**"
+      - "Justfile"
+      - "config.nims"
+      - "shm_queue.nimble"
+      - "repro.nim"
+      - "repro.lock"
+      - "flake.nix"
+      - "flake.lock"
+      - ".github/workflows/benchmark.yml"
+      - ".github/sibling-repos"
+  workflow_dispatch:
+
+# Cancel superseded PR runs only: a new push to a PR makes its previous run
+# moot, and a stale run would otherwise hold the single benchmark slot. Every
+# other event (mainline push, dispatch) gets a group unique to its run_id, so
+# it is never cancelled and never cancels anything.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bench:
+    name: linux-x64 — just bench (dedicated benchmark runner)
+    runs-on: [linux, x64, benchmark]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Mint a GitHub App installation token so setup-dev-env can clone the
+      # private sibling repos (see ci-reprobuild.yml for why it is minted per
+      # run from repo-level app secrets).
+      - name: Mint installation token for cross-repo sibling clones
+        id: ci_token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+
+      - name: Setup dev env (reprobuild flavor)
+        # Clones the siblings in .github/sibling-repos (reprobuild, whose
+        # vendored nim-serialization/faststreams/stew sources the typed
+        # benchmark compiles against) at the workspace-lock-pinned revisions,
+        # then materialises the env from this repo's own flake.
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        with:
+          env-flavor: reprobuild
+          gh-token: ${{ steps.ci_token.outputs.token }}
+
+      - name: just bench
+        # Builds both benchmarks at -d:release and runs them. Below-goal
+        # throughput exits non-zero and fails the job (spec §4).
+        env:
+          REPRO_TOOL_PROVISIONING: nix
+          SHMQ_BENCH_RESULTS_DIR: bench-results
+        run: dev-exec just bench
+
+      # Always, so a goal miss still leaves its numbers and host load behind.
+      # `warn` rather than `error`: when an earlier step failed there may be
+      # nothing to upload, and the failure is already reported by that step.
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results-linux-x64
+          path: bench-results/
+          retention-days: 30
+          if-no-files-found: warn

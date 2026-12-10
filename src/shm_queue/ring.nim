@@ -28,6 +28,11 @@
 ##     returns `drEmpty` (torn/unpublished slots are SKIPPED, never read as
 ##     garbage). Otherwise it copies the blob out, clears `ready` to 0, and
 ##     advances `head` to H+1 (release) as its linearization point.
+##   * The consumer does not trust the producers: any process that maps the
+##     ring can write any of its bytes. Slot addresses come from the consumer's
+##     own `cap`/`maxBlobLen`, and a published slot whose stored length exceeds
+##     `maxBlobLen` is retired uncopied as `drMalformed` instead of being left at
+##     `head`, where it would hold every later record back for good.
 ##
 ## No hot-path heap allocation: `tryPush` copies from a caller-owned
 ## `openArray[byte]`; `tryDrainOne` copies into a caller-owned buffer. This
@@ -59,11 +64,19 @@ type
     prOversize     ## blob longer than the segment's `maxBlobLen`: ring unchanged
     prConsumerGone ## `opBlockProducer` only: waited, but the consumer is dead/
                    ## absent (liveness token) — fail fast, never hang (LF-4)
+    prExhausted    ## `tail` is 2^64 − 1: the tickets are used up. Nothing was
+                   ## reserved or written and no drop was counted; the segment
+                   ## must be recreated (`Shm-Queue-Library.md` §1b, "Counters
+                   ## never wrap")
 
   DrainResult* = enum
     drEmpty       ## nothing to drain (empty ring, or head slot not yet published)
     drGot         ## a blob was drained into the caller's buffer
     drOverflowBuf ## the caller's buffer is smaller than the stored blob
+    drMalformed   ## the published slot's stored length exceeds `maxBlobLen`
+                  ## (a producer wrote a length the slot cannot hold): the
+                  ## record was retired without being copied, and the consumer
+                  ## counts it as a drop (`Shm-Queue-Library.md` §1b)
 
 func capacity*(r: ShmRing): int {.inline.} = r.seg.capacity
 func maxBlobLen*(r: ShmRing): int {.inline.} = r.seg.maxBlobLen
@@ -136,6 +149,12 @@ proc detach*(r: var ShmRing) =
 # region — e.g. reprobuild's action-cache control region) delegate here, so
 # exactly ONE copy of the coordination code exists.
 
+const LastTail = high(uint64)
+  ## The `tail` value after the last ticket (2^64 − 2) is reserved. Reserving
+  ## ticket 2^64 − 1 would publish `ready = 0` (the free marker) and wrap `tail`
+  ## to 0, below `head`, so the drain would read the ring as empty for good.
+  ## A push that loads this `tail` is refused with `prExhausted` instead.
+
 func slotOffAt(ringBase, cap, maxBlobLen: int; ticket: uint64): int {.inline.} =
   ringBase + ringSlotsBaseOffset() +
     int(ticket mod uint64(cap)) * slotStrideFor(maxBlobLen)
@@ -146,6 +165,9 @@ proc pushBlob(base: ShmBase; ringBase, cap, maxBlobLen: int;
     return prOversize
   var tail = loadU64Acquire(base, ringBase + RingOffTail)
   while true:
+    # Checked on every iteration, because a failed CAS refreshes `tail`.
+    if tail == LastTail:
+      return prExhausted
     let head = loadU64Acquire(base, ringBase + RingOffHead)
     if tail - head >= uint64(cap):
       # Ring full. Re-check tail once (it may have advanced under us) before
@@ -183,7 +205,19 @@ proc drainBlob(base: ShmBase; ringBase, cap, maxBlobLen: int;
   if ready != head + 1:
     return drEmpty # producer still publishing
   # Acquire on `ready` above ordered these reads after the producer's writes.
+  # `blobLen` is loaded ONCE and that value is both checked and used, so a
+  # producer rewriting the word during the drain cannot slip past the check.
   let blobLen = int(loadU32Acquire(base, so + SlotOffBlobLen))
+  if blobLen > maxBlobLen:
+    # Malformed: no honest push stores a length past `maxBlobLen` (`pushBlob`
+    # refuses it with `prOversize`), so a producer forged it. Copying it would
+    # read past the slot; leaving it would stall the drain for every producer.
+    # Retire it uncopied and let the consumer count it as a drop. This check
+    # comes before the buffer check so a buffer smaller than the forged length
+    # cannot turn it into a permanent `drOverflowBuf`.
+    storeU64Release(base, so + SlotOffReady, 0)
+    storeU64Release(base, ringBase + RingOffHead, head + 1)
+    return drMalformed
   if blobLen > outBuf.len:
     # Consumer buffer too small. Leave the slot intact so the caller can
     # retry with a bigger buffer (the ring is unchanged).
@@ -220,6 +254,10 @@ proc pushBlobBlocking(base: ShmBase; cap, maxBlobLen: int;
   var tail = loadU64Acquire(base, HdrOffTail)
   var spins = 0
   while true:
+    # Checked on every iteration, before the full test: every path that loops
+    # back (a failed CAS, a spin, a wake) has reloaded `tail`.
+    if tail == LastTail:
+      return prExhausted
     let head = loadU64Acquire(base, HdrOffHead)
     if tail - head >= uint64(cap):
       # Ring full. Never drop: wait for the consumer to free a slot, but only
@@ -273,6 +311,9 @@ proc tryPush*[p: static OverflowPolicy](r: var ShmRing[p];
   ## slot). `opBlockProducer`: a full ring makes the producer WAIT for a slot
   ## (never drop) while the consumer is alive, returning `prConsumerGone` if
   ## the consumer is dead/absent (never a hang — LF-4).
+  ##
+  ## Either policy returns `prExhausted`, with the ring unchanged and no drop
+  ## counted, once `tail` has reached 2^64 − 1 (the tickets are used up).
   if not r.seg.isValid:
     return prOversize
   when p == opDropSignalled:
@@ -286,7 +327,11 @@ proc tryDrainOne*[p: static OverflowPolicy](r: var ShmRing[p];
   ## `drEmpty` when the head slot is not yet published (empty ring or a
   ## producer mid-write — a torn/unpublished slot is SKIPPED, never read).
   ## Returns `drOverflowBuf` (ring unchanged) when `outBuf` is smaller than
-  ## the stored blob. On `drGot`, `outLen` bytes were copied into `outBuf`.
+  ## the stored blob; a consumer draining a ring other users write passes a
+  ## buffer of at least `maxBlobLen`, so only a malformed record can be longer.
+  ## Returns `drMalformed` when the stored length exceeds `maxBlobLen`: the
+  ## record was retired without being copied (`outLen` is 0) and the caller
+  ## counts it as a drop. On `drGot`, `outLen` bytes were copied into `outBuf`.
   ##
   ## For `opBlockProducer`, after freeing a slot the consumer wakes any waiting
   ## producers (gated by the `waiters` atomic, so the uncontended path is one
@@ -297,7 +342,8 @@ proc tryDrainOne*[p: static OverflowPolicy](r: var ShmRing[p];
   let dr = drainBlob(r.seg.base, HdrOffHead, r.seg.capacity,
     r.seg.maxBlobLen, outBuf, outLen)
   when p == opBlockProducer:
-    if dr == drGot and loadU64Relaxed(r.seg.base, HdrOffWaiters) > 0:
+    if dr in {drGot, drMalformed} and
+        loadU64Relaxed(r.seg.base, HdrOffWaiters) > 0:
       futexWakeHead(r.seg.base)
   dr
 

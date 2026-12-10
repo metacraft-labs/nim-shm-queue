@@ -34,7 +34,14 @@
 ##   depends on its build edge).
 ## * Emits, per benchmark file under ``benchmarks/``, a BUILD-ONLY edge
 ##   (compile-check, no execute) that collects into ``test-builds`` so the
-##   benchmarks never bit-rot — the perf run itself is not gated on CI.
+##   benchmarks never bit-rot. The perf run itself — whose goal miss fails
+##   the run (``Shm-Queue-Library.md`` §4) — is gated by
+##   ``.github/workflows/benchmark.yml``, which runs ``just bench`` on the
+##   dedicated, CPU-isolated benchmark runner. It is deliberately NOT an
+##   EXECUTE edge in ``repro test``: a throughput verdict taken on a shared or
+##   loaded host is noise, not a regression, and a cached execute edge would
+##   replay the old verdict instead of re-measuring.
+##   ``tests/test_bench_runs_in_ci.nim`` keeps that workflow wired.
 ##
 ## **Compile flags.**
 ##   * ``--path:src`` (`config.nims`'s ``switch("path", "src")``) is threaded
@@ -106,9 +113,15 @@ type
     ## path; ``binary`` is the ``build/test-bin/<stem>`` output. ``needsSrz``
     ## flags the L2 files that additionally need the status-im
     ## serialization/faststreams/stew ``src`` roots on ``--path``.
+    ## ``runtimeInputs`` are the checkout paths the RUNNING binary reads
+    ## (declared on its execute edge so a change to them re-runs it), and
+    ## ``runtimeTools`` the tools it spawns (bound to the execute edge's tool
+    ## identity). Both are empty for a test that reads only its own binary.
     source: string
     binary: string
     needsSrz: bool
+    runtimeInputs: seq[string]
+    runtimeTools: seq[string]
 
 # The three status-im lib ``src`` roots the L2 corpus compiles against, in
 # the workspace layout (vendored under the sibling reprobuild checkout). These
@@ -132,13 +145,23 @@ const shmQueueTestSpecs: seq[ShmQueueTestSpec] = @[
     binary: "build/test-bin/test_typed_queue_nim_spectrum", needsSrz: true),
   ShmQueueTestSpec(source: "tests/test_ring_block_producer.nim",
     binary: "build/test-bin/test_ring_block_producer", needsSrz: false),
+  # Probes the real compiler against the real config files of the checkout.
   ShmQueueTestSpec(source: "tests/test_nimcache_is_worktree_local.nim",
-    binary: "build/test-bin/test_nimcache_is_worktree_local", needsSrz: false),
+    binary: "build/test-bin/test_nimcache_is_worktree_local", needsSrz: false,
+    runtimeInputs: @["src", "tests", "config.nims", "shm_queue.nimble"],
+    runtimeTools: @["nim"]),
+  # Reads the workflows, the Justfile and the benchmark list to check that CI
+  # runs `just bench` on the dedicated benchmark runner.
+  ShmQueueTestSpec(source: "tests/test_bench_runs_in_ci.nim",
+    binary: "build/test-bin/test_bench_runs_in_ci", needsSrz: false,
+    runtimeInputs: @[".github", "Justfile", "benchmarks", "shm_queue.nimble"]),
 ]
 
 const shmQueueBenchSpecs: seq[ShmQueueTestSpec] = @[
-  # Benchmarks are compile-checked (BUILD-only) so they never bit-rot; the
-  # perf run itself is not gated on CI.
+  # Benchmarks are compile-checked (BUILD-only) so they never bit-rot. The
+  # perf run is gated by `.github/workflows/benchmark.yml` on the dedicated
+  # benchmark runner, not here (see the header). `benchmarks/bench_results.nim`
+  # is a helper module they import, not a benchmark of its own.
   ShmQueueTestSpec(source: "benchmarks/bench_ring_throughput.nim",
     binary: "build/bench-bin/bench_ring_throughput", needsSrz: false),
   ShmQueueTestSpec(source: "benchmarks/bench_typed_queue.nim",
@@ -175,6 +198,18 @@ package shm_queue:
   # ``src/shm_queue.nim``; consumers may also import the submodules under
   # ``src/shm_queue/`` directly.
   library shm_queue
+
+  # Siblings CI only clones. CI clones ``../reprobuild`` solely for the
+  # vendored nim-serialization / nim-faststreams / nim-stew sources the L2
+  # test and the typed benchmark compile against (``srzPaths`` above); this
+  # package does not link the Repro engine, so it is not a ``uses:`` edge.
+  # Naming it here makes ``repro lock refresh`` pin its commit in
+  # ``repro.lock``, which is where CI's ``clone-siblings`` takes the revision
+  # of every bare name in ``.github/sibling-repos``; it refuses a name the
+  # lock does not pin. Keep this list, ``srzPaths`` and
+  # ``.github/sibling-repos`` in step.
+  pinned:
+    "reprobuild"
 
   devEnv:
     # This repository's own flake dev shell (nim, the C back-end, just), so the
@@ -238,28 +273,29 @@ package shm_queue:
       # ``registerImplicitName = false`` because the BUILD edge already owns
       # the binary basename as the implicit target name; the explicit
       # ``actionId`` is the execute edge's selector (two-edge shape).
-      let runtimeInputs = if spec.source == "tests/test_nimcache_is_worktree_local.nim":
-        @["src", "tests", "config.nims", "shm_queue.nimble"]
-      else: newSeq[string]()
       let executeEdge = edge.testBinary.run(
         actionId = "shm_queue.test_execute." & stem,
         registerImplicitName = false,
-        extraInputs = runtimeInputs)
-      if spec.source == "tests/test_nimcache_is_worktree_local.nim":
-        appendRegisteredActionToolIdentityRefs(executeEdge.id, @["nim"])
+        extraInputs = spec.runtimeInputs)
+      if spec.runtimeTools.len > 0:
+        appendRegisteredActionToolIdentityRefs(executeEdge.id, spec.runtimeTools)
       executeActions.add(executeEdge)
 
     proc emitBenchBuild(spec: ShmQueueTestSpec;
                         buildActions: var seq[BuildActionDef]) =
       let stem = stemOf(spec.binary)
       # BUILD-only: compile-check the benchmark at ``-d:release`` (the perf
-      # build mode). No EXECUTE edge — the benchmark run is not CI-gated.
+      # build mode). No EXECUTE edge: the run is gated by
+      # ``.github/workflows/benchmark.yml`` on the dedicated benchmark runner,
+      # because a perf verdict from a shared host is not meaningful and a
+      # cached execute edge would not re-measure. ``benchmarks`` is an input
+      # because every benchmark imports ``benchmarks/bench_results.nim``.
       let edge = buildNimUnittest.build(
         source = spec.source,
         binary = spec.binary,
         defines = @["release"],
         paths = pathsFor(spec.needsSrz),
-        extraInputs = inputsFor(spec.needsSrz),
+        extraInputs = inputsFor(spec.needsSrz) & @["benchmarks"],
         actionId = "shm_queue.bench_build." & stem)
       bindBackend(edge.action.id)
       buildActions.add(edge.action)

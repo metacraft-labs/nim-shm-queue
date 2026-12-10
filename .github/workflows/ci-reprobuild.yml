@@ -103,19 +103,6 @@ jobs:
           REPRO_TOOL_PROVISIONING: ${{ runner.os == 'Windows' && 'tarball' || 'nix' }}
         run: dev-exec repro test
 
-      - name: just build (cross-check)
-        # Re-runs the legacy `just build` path inside the same env so
-        # we catch silent divergences between `repro build` outputs
-        # and what the dev shell + Justfile produce today.
-        env:
-          REPRO_TOOL_PROVISIONING: ${{ runner.os == 'Windows' && 'tarball' || 'nix' }}
-        run: dev-exec just build
-
-      - name: just test (cross-check)
-        env:
-          REPRO_TOOL_PROVISIONING: ${{ runner.os == 'Windows' && 'tarball' || 'nix' }}
-        run: dev-exec just test
-
       # Diagnostics on failure. Three things below are load-bearing:
       #
       # 1. `include-hidden-files: true`. actions/upload-artifact@v4 defaults this
@@ -156,3 +143,119 @@ jobs:
           include-hidden-files: true
           retention-days: 7
           if-no-files-found: warn
+
+  # The downstream lane: nim-shm-queue's consumers against THIS revision of it
+  # (README "Downstream lane", ci/downstream-consumers.sh). Without it
+  # a consumer met a change here only when it moved its pin, weeks to months
+  # later.
+  #
+  # nim-shm-lease is the consumer whose code imports shm_queue (its
+  # observation ring embeds Layer 1); the driver runs its ring suites against
+  # this checkout. io-mon and reprobuild import no shm_queue module (io-mon
+  # no longer declares the dependency; reprobuild still does), so the driver
+  # checks that they still do not, and refuses by file name the day one does.
+  #
+  # CONSUMER REVISIONS. Each consumer is cloned at the head of its `dev`, the
+  # line a nim-shm-queue pull request to `dev` is promoted beside. The head
+  # is resolved ONCE, in the clone step, and every later step uses that
+  # commit, which the step summary names, so a run is reproducible from its
+  # log.
+  #
+  # LINUX AND macOS. The cross-process segment, and nim-shm-lease's
+  # cross-process observation ring with it, exist on both and nowhere else
+  # (Shm-Queue-Library.md §2a); the multiprocess suite forks real producers.
+  # nim-shm-lease's ring had only ever run on macOS before this lane.
+  #
+  # A MISSING CONSUMER IS AN ERROR, NEVER A SKIP: every clone fails the job
+  # when it fails, and the driver refuses a missing entry point by name.
+  downstream:
+    name: downstream — ${{ matrix.os }}-${{ matrix.arch }} — nim-shm-lease ring suites, io-mon and reprobuild census
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: linux
+            arch: x64
+            runner: [self-hosted, linux, x64]
+          # Not measured on CI or on any macOS host yet: the lane was
+          # written and measured on Linux x64 only.
+          - os: macos
+            arch: arm64
+            runner: [self-hosted, macos, arm64]
+    runs-on: ${{ matrix.runner }}
+    # Not measured on CI yet. Measured on a warm Linux workstation store: the
+    # dev shell realises in seconds and the nim-shm-lease steps take a few
+    # minutes. A cold runner realises the dev shell first.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # setup-dev-env gives later git calls a credential; a second
+          # persisted one makes GitHub refuse the request ("Duplicate header").
+          persist-credentials: false
+
+      - name: Mint installation token for the consumer clones
+        id: ci_token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
+          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
+          owner: metacraft-labs
+
+      - name: Clone the consumers at the head of their dev
+        # Beside this checkout, where ci/downstream-consumers.sh looks for them.
+        id: consumers
+        uses: metacraft-labs/metacraft-github-actions/git-auth@dev
+        with:
+          gh-token: ${{ steps.ci_token.outputs.token }}
+          working-directory: ${{ github.workspace }}
+          run: |
+            set -euo pipefail
+            parent="$(cd .. && pwd)"
+            for repo in nim-shm-lease io-mon reprobuild; do
+              dir="${parent}/${repo}"
+              rev="$(git ls-remote "https://github.com/metacraft-labs/${repo}" refs/heads/dev | cut -f1)"
+              [[ "${rev}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not resolve ${repo}@dev (got '${rev}')"; exit 1; }
+              rm -rf "${dir}"
+              git init -q "${dir}"
+              git -C "${dir}" remote add origin "https://github.com/metacraft-labs/${repo}"
+              git -C "${dir}" fetch -q --depth 1 origin "${rev}"
+              git -C "${dir}" -c advice.detachedHead=false checkout -q FETCH_HEAD
+              got="$(git -C "${dir}" rev-parse HEAD)"
+              [ "${got}" = "${rev}" ] || { echo "::error::fetched ${repo} ${got}, not ${rev}"; exit 1; }
+              echo "${repo}@dev = ${got}"
+              echo "- consumer \`${repo}\` at \`${got}\` (dev head)" >> "${GITHUB_STEP_SUMMARY}"
+            done
+            echo "- nim-shm-queue under test: \`${GITHUB_SHA}\`" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Setup dev env (Nix and the job's credentials)
+        # No sibling is cloned here: the consumers are the dev heads cloned
+        # above, not lock-pinned siblings. This repository is listed only to
+        # keep the list non-empty (clone-siblings skips an entry naming the
+        # triggering repository; an empty list would fall back to
+        # .github/sibling-repos and clone ../reprobuild at the locked pin over
+        # the dev head).
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        with:
+          env-flavor: nix
+          gh-token: ${{ steps.ci_token.outputs.token }}
+          substituters: ${{ vars.ATTIC_SUBSTITUTER }}
+          trusted-public-keys: ${{ vars.ATTIC_TRUSTED_PUBLIC_KEY }}
+          attic-token: ${{ secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN }}
+          attic-endpoint: ${{ vars.ATTIC_ENDPOINT }}
+          siblings: |
+            nim-shm-queue
+
+      - name: The lane sees the ring under test (mutation control)
+        # Runs the driver against a copy of this checkout whose ring is
+        # broken, and requires nim-shm-lease to fail on it; then checks that
+        # the io-mon/reprobuild census refuses an importer. A lane that
+        # resolved shm_queue from anywhere but the commit under test would
+        # pass here, so this step is what makes the next one mean anything.
+        shell: bash
+        run: bash tests/test_downstream_lane.sh
+
+      - name: Run the consumers against this revision
+        # The driver's TEST-COUNTS line is the last line of this step's log.
+        shell: bash
+        run: bash ci/downstream-consumers.sh
