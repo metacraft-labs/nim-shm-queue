@@ -199,6 +199,18 @@ package shm_queue:
   # ``src/shm_queue/`` directly.
   library shm_queue
 
+  # Siblings CI only clones. CI clones ``../reprobuild`` solely for the
+  # vendored nim-serialization / nim-faststreams / nim-stew sources the L2
+  # test and the typed benchmark compile against (``srzPaths`` above); this
+  # package does not link the Repro engine, so it is not a ``uses:`` edge.
+  # Naming it here makes ``repro lock refresh`` pin its commit in
+  # ``repro.lock``, which is where CI's ``clone-siblings`` takes the revision
+  # of every bare name in ``.github/sibling-repos``; it refuses a name the
+  # lock does not pin. Keep this list, ``srzPaths`` and
+  # ``.github/sibling-repos`` in step.
+  pinned:
+    "reprobuild"
+
   devEnv:
     # This repository's own flake dev shell (nim, the C back-end, just), so the
     # env activates from a standalone checkout, as CI makes one. Windows has no

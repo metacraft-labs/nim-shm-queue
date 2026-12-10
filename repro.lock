@@ -6,4 +6,9 @@ optimal = false
 inputs_digest = "fnv1a64:520031449cb13315"
 variants = []
 packages = [{ name = "bash", version = "4.0.0", source = "bash", selection = "selected" }, { name = "gcc", version = "12.0.0", source = "gcc", selection = "selected" }, { name = "just", version = "1.0.0", source = "just", selection = "selected" }, { name = "mkdir", version = "1.0.0", source = "mkdir", selection = "selected" }, { name = "nim", version = "2.0.0", source = "nim", selection = "selected" }, { name = "shm_queue", version = "0.1.0", source = "shm_queue", selection = "selected" }, { name = "tee", version = "1.0.0", source = "tee", selection = "selected" }]
-deps = [{ name = "nim-shm-queue", self = "true", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-shm-queue", revision = "63156b140f58ff21be8b7e3969f0c9894b03c14d", integrity = "git-sha1:63156b140f58ff21be8b7e3969f0c9894b03c14d", version = "", visibility = "public", participation = "", depends = "", tags = "" }]
+deps = [
+  { name = "nim-shm-queue", self = "true", coord_kind = "vcs", url = "https://github.com/metacraft-labs/nim-shm-queue", revision = "b4dcc788192d204e3bdcfe5d13f86da1ad19ed8e", integrity = "git-sha1:b4dcc788192d204e3bdcfe5d13f86da1ad19ed8e", version = "", visibility = "public", participation = "", depends = "reprobuild", tags = "" },
+  # The entry above is this repository itself; its revision changes on every landing,
+  # so it is kept apart from the pins below and a merge that moves one of them never touches it.
+  { name = "reprobuild", coord_kind = "vcs", url = "https://github.com/metacraft-labs/reprobuild", revision = "fc789981f21ac6483eff168902d55de7fd128683", integrity = "git-sha1:fc789981f21ac6483eff168902d55de7fd128683", version = "", visibility = "public", participation = "", depends = "", tags = "" }
+]
