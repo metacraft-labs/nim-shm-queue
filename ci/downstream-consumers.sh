@@ -238,8 +238,23 @@ run_shm_lease() {
     die "nim-shm-lease at $(git -C "${lease_dir}" rev-parse --short HEAD) no longer imports shm_queue from src/shm_lease/obsring.nim; update ci/downstream-consumers.sh"
   fi
 
-  local out
-  out="$(mktemp -d "${TMPDIR:-/tmp}/shm-queue-downstream-lease.XXXXXX")"
+  # `out` is resolved once (`cd … && pwd`) and must be a direct child of the
+  # resolved TMPDIR with this lane's prefix; the `rm -rf` below acts on that
+  # checked value only, so it can never remove anything else.
+  local tmp_root made out out_name
+  tmp_root="$(cd "${TMPDIR:-/tmp}" && pwd)"
+  made="$(mktemp -d "${TMPDIR:-/tmp}/shm-queue-downstream-lease.XXXXXX")"
+  [[ -n "${tmp_root}" && -n "${made}" && -d "${made}" ]] ||
+    die "mktemp under '${TMPDIR:-/tmp}' gave no directory"
+  out="$(cd "${made}" && pwd)"
+  out_name="${out#"${tmp_root%/}"/}"
+  case "${out}" in
+    "${tmp_root%/}"/shm-queue-downstream-lease.*) ;;
+    *) out_name=/ ;;
+  esac
+  if [[ "${out_name}" == */* || "${out_name}" == *$'\n'* ]]; then
+    die "refusing: scratch '${out}' is not a shm-queue-downstream-lease.* directory directly under '${tmp_root}'"
+  fi
   local log="${out}/steps.log"
   local rc=0
   # One dev-shell entry runs every step; each step reports its own verdict on
@@ -280,7 +295,7 @@ run_shm_lease() {
     # step that reported nothing is a failure, never a skip.
     record "nim-shm-lease: ${expected} steps expected, ${seen} reported (dev shell exit ${rc})" 1
   fi
-  rm -rf "${out}"
+  rm -rf -- "${out}"
 }
 
 if [[ -z "${only}" || "${only}" == census ]]; then

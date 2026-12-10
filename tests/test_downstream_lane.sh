@@ -99,8 +99,29 @@ lease_dir="${DOWNSTREAM_SHM_LEASE:-${root}/../nim-shm-lease}"
 io_mon_dir="${DOWNSTREAM_IO_MON:-${root}/../io-mon}"
 rb_dir="${DOWNSTREAM_REPROBUILD:-${root}/../reprobuild}"
 
-scratch="$(mktemp -d "${TMPDIR:-/tmp}/shm-queue-downstream-lane.XXXXXX")"
-trap 'rm -rf "${scratch}"' EXIT
+# The scratch path is resolved once with `cd … && pwd`, the normalisation the
+# driver applies before it prints `shm_queue under test:`. macOS sets a TMPDIR
+# that ends in '/', so the raw mktemp result holds '//' and would never match
+# the path the driver prints. The resolved path must be a direct child of the
+# resolved TMPDIR with this test's prefix, or nothing is used or removed, and
+# the EXIT trap binds that literal path when it is set, so it can never remove
+# anything else, whatever a variable holds at exit.
+tmp_root="$(cd "${TMPDIR:-/tmp}" && pwd)"
+scratch_made="$(mktemp -d "${TMPDIR:-/tmp}/shm-queue-downstream-lane.XXXXXX")"
+[[ -n "${tmp_root}" && -n "${scratch_made}" && -d "${scratch_made}" ]] ||
+  { echo "downstream-lane: refusing: mktemp under '${TMPDIR:-/tmp}' gave no directory" >&2; exit 1; }
+scratch="$(cd "${scratch_made}" && pwd)"
+scratch_name="${scratch#"${tmp_root%/}"/}"
+case "${scratch}" in
+  "${tmp_root%/}"/shm-queue-downstream-lane.*) ;;
+  *) scratch_name=/ ;;
+esac
+if [[ "${scratch_name}" == */* || "${scratch_name}" == *$'\n'* ]]; then
+  echo "downstream-lane: refusing: scratch '${scratch}' is not a shm-queue-downstream-lane.* directory directly under '${tmp_root}'" >&2
+  exit 1
+fi
+# shellcheck disable=SC2064  # bind the literal path now, never at exit time
+trap "rm -rf -- $(printf '%q' "${scratch}")" EXIT
 
 echo "downstream-lane: [2] each consumer fails on a broken ring, reading the broken copy"
 broken="${scratch}/broken-shm-queue"
