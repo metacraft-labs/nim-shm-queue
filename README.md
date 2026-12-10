@@ -35,14 +35,29 @@ this checkout as the only `shm_queue` on the path. It also checks that io-mon
 and reprobuild still import no `shm_queue` module, and it fails, naming the
 file, if one starts to. `tests/test_downstream_lane.sh` checks that the job is
 wired up. It then runs the script against a copy with `initEmbeddedRing`
-renamed, and nim-shm-lease must fail on it. Last, it checks that the import
-scan catches each import spelling.
+renamed, and nim-shm-lease must fail on it. Next, it checks that the import
+scan catches each import spelling. Last, it feeds the script canned consumer
+output to check that the one known failure below passes and nothing else does.
+
+One consumer failure is known, and accepted on Linux only. nim-shm-lease's
+multiprocess suite fails its case B on Linux x86_64 hosts: the ring arms stay
+inside the 5% tolerance, but the one-way `write(2)` control arm, which must
+cost more than that tolerance, costs less on Linux. That calibration is an
+open nim-shm-lease defect, recorded on 2026-11-15. While it is open, the
+script accepts the failure only when case B's `medWrite > PerturbLimitPermille`
+is the one check that failed and every other case passed or was skipped, and
+only for the revisions of the suite it was recorded against. It reports the
+run as `known=1` on its `TEST-COUNTS` line and names the record in its
+summary, so the lane is never shown as fully green. Any other failure fails
+the job, the same failure on macOS included. So does a changed suite:
+recalibrating case B is what closes the record, and the exception must then be
+removed.
 
 To run the lane locally, put the consumers beside this checkout and run:
 
 ```sh
 ci/downstream-consumers.sh            # every consumer; --only shm-lease|census for one
-tests/test_downstream_lane.sh         # wiring, the broken-ring control, the census control
+tests/test_downstream_lane.sh         # wiring; the broken-ring, census and known-failure controls
 ```
 
 Every layer has its own agnostic tests + benchmarks. See

@@ -21,6 +21,16 @@
 #      is a source scan, so it gets its own control: throwaway git checkouts
 #      that do import shm_queue, in each spelling Nim accepts, must make the
 #      driver refuse, and one that does not must pass.
+#   4. KNOWN-FAILURE CONTROL. On Linux the driver accepts exactly one consumer
+#      failure as known: nim-shm-lease's multiprocess suite failing case B on
+#      its `medWrite > PerturbLimitPermille` check alone, with every other
+#      case passed or skipped. The job then passes, but reports `known=1` and
+#      names the open record, so it is never shown as fully green. Case B
+#      failing another check (a slower ring among them), a second failing
+#      case, a run that ended early, the same failure on macOS, and a suite
+#      file other than the one the failure was recorded against must each
+#      fail the job, and that last one must fail it even when every case
+#      passes, so the exception is removed once case B is recalibrated.
 #
 # Nothing is mocked in halves 1 and 2: the consumer is a real checkout, built
 # by the real driver in this repository's dev shell. It defaults to the
@@ -29,6 +39,14 @@
 # checkouts half 2 also scans). The census control (half 3) uses synthetic
 # checkouts because its subject is the scan itself: a real consumer that
 # imports shm_queue does not exist today, which is the point of the scan.
+# Half 4 runs the unmodified driver against the real consumer checkout, but
+# cans what the consumer's suites print, because its subject is the driver's
+# reading of that output: case B's failure comes and goes with the host's
+# load, and each shape that must fail the job would otherwise need a broken
+# consumer. The canned output is a real run that failed the known way. So
+# `nix develop` (it would only enter the dev shell), `nim` (it prints the
+# canned output of the suite it is given and exits with its canned status)
+# and `uname` (the platform the driver sees) are stand-ins on PATH there.
 #
 #   --wiring-only   run half 1 alone, which needs no consumer and no Nix.
 
@@ -213,6 +231,161 @@ census_case via-shm-lease-obsring refuse 'import shm_lease/[anchor, obsring]'
 census_case via-shm-lease-umbrella refuse 'import shm_lease'
 census_case comment-and-string accept $'# shm_queue/ring was the old transport\nconst marker = "shm_queue.nim"\nimport shm_lease/anchor'
 census_case indented-statement-and-guarded-string accept $'proc f() =\n  echo a, shm_queue\nwhen true: echo "x: import shm_queue/ring"\nwhen defined(linux): import std/os # shm_queue\nwhen hostOS == "linux": echo "y: import shm_queue"'
+
+echo "downstream-lane: [4] the driver accepts the one known Linux failure, and nothing else"
+fakebin="${scratch}/fakebin"
+mkdir -p "${fakebin}"
+cat >"${fakebin}/nix" <<'EOF'
+#!/usr/bin/env bash
+# `nix develop ... --command CMD...` runs CMD here.
+while [[ $# -gt 0 && "$1" != --command ]]; do shift; done
+shift
+exec "$@"
+EOF
+cat >"${fakebin}/nim" <<'EOF'
+#!/usr/bin/env bash
+# `nim c -r ... <dir>/<name>.nim` and `nim check ...`: print the canned output
+# of <name>, exit with its canned status (0 when none is canned).
+name="$(basename "${!#}" .nim)"
+if [[ -f "${DOWNSTREAM_CANNED}/${name}.out" ]]; then cat "${DOWNSTREAM_CANNED}/${name}.out"; fi
+if [[ -f "${DOWNSTREAM_CANNED}/${name}.rc" ]]; then exit "$(cat "${DOWNSTREAM_CANNED}/${name}.rc")"; fi
+exit 0
+EOF
+cat >"${fakebin}/uname" <<'EOF'
+#!/usr/bin/env bash
+echo "${DOWNSTREAM_CANNED_OS}"
+EOF
+chmod +x "${fakebin}/nix" "${fakebin}/nim" "${fakebin}/uname"
+
+# What the multiprocess suite printed in a real run that failed the known way:
+# Linux x86_64 (4 vCPU, idle), 2026-12-10, nim-shm-lease 034e641 against
+# nim-shm-queue b4dcc78, `nim c -r` with the driver's flags, exit 1.
+mp_known="${scratch}/mp-known.out"
+cat >"${mp_known}" <<'EOF'
+
+[Suite] M4 gate: the observation ring under real multi-process load
+  [A] 4 producers x 20000 rounds at distinct bases: produced=80000 accepted=4256 dropped=75744 delivered=4256 (4000 while they ran)  torn=0  identity delivered+dropped==produced: true  drop lower bound=75488  all-children overlap window=9944us
+  [OK] A. saturation: delivered + dropped == produced, and nothing is torn
+  [B] child 0 base=0x00007F12819FC000  ctl=750us cpu (median of 210 reps)  FLOOR(ctl vs ctl)=-0.3%  ring(own)=3.8%  ring(FULL/dropping)=1.6%  ring(SHARED by all 3)=5.7%  one-way write=2.9%  socket round trip=36.8%
+  [B] child 1 base=0x00007F12829FD000  ctl=768us cpu (median of 210 reps)  FLOOR(ctl vs ctl)=0.6%  ring(own)=5.1%  ring(FULL/dropping)=1.5%  ring(SHARED by all 3)=7.4%  one-way write=3.2%  socket round trip=40.8%
+  [B] child 2 base=0x00007F12839FE000  ctl=801us cpu (median of 210 reps)  FLOOR(ctl vs ctl)=0.3%  ring(own)=3.9%  ring(FULL/dropping)=1.2%  ring(SHARED by all 3)=7.2%  one-way write=2.9%  socket round trip=40.7%
+    test_shm_lease_obs_multiprocess.nim(1234, 19): Check failed: medWrite > PerturbLimitPermille
+    medWrite was 29
+    PerturbLimitPermille was 50
+  [B] NOISE FLOOR measured BY THIS RUN (paNull: the control loop through the identical estimator, worst of 3 children): 0.6% (median 0.3%) -- nothing finer than this is resolvable, and the tolerance is anchored to it
+  [B] median CPU overhead vs a no-observation control: ring(own) 3.9%, ring(full/dropping) 1.5%, one-way write per observation 2.9%, socket round trip per observation 40.7%  (tolerance 5.0%; the ring arms must stay UNDER it and both IPC arms must EXCEED it)
+  [B] REPORTED (not asserted): the SAME ring shared by all 3 producers costs 7.2% -- i.e. ~283 ns per observation against ~142 ns on a per-process ring. Cross-process CAS contention on one cache line, at an append rate no execution stream can reach.
+  [FAILED] B. OS-1: observing does not perturb the process being observed
+  [C] quiet window 3000ms: BLOCKING consumer 1 kernel entr(y/ies), 0 syscalls, 142us CPU  |  POLLING control 2559 polls, 0 syscalls, 80ms CPU  (limit 20ms)
+  [OK] C. SM-1: a quiet ring costs ZERO consumer wakeups and no CPU
+  [D] SKIPPED: no in-process kernel syscall counter on this platform. SM-2 must be measured externally here — run `just test-syscalls`.
+  [OK] D. SM-2: a sustained non-empty ring is signalled exactly ONCE
+  [E] no daemon, child at base 0x00007F128A449000: 512 appends -> 64 published, 448 counted drops, in 56us; completeness=ccTruncated
+  [OK] E. the ring is usable with NO daemon attached, at another base
+Error: execution of an external program failed: '/tmp/mp'
+EOF
+# swap OLD NEW: every line equal to OLD becomes NEW (one line or several).
+# drop OLD: every line equal to OLD is removed.
+swap() { OLD="$1" NEW="$2" awk '$0 == ENVIRON["OLD"] { print ENVIRON["NEW"]; next } { print }'; }
+drop() { OLD="$1" awk '$0 != ENVIRON["OLD"]'; }
+medwrite_check='    test_shm_lease_obs_multiprocess.nim(1234, 19): Check failed: medWrite > PerturbLimitPermille'
+medown_check='    test_shm_lease_obs_multiprocess.nim(1225, 17): Check failed: medOwn < PerturbLimitPermille'
+medown_failure="${medown_check}"$'\n''    medOwn was 63'$'\n''    PerturbLimitPermille was 50'
+case_b_failed='  [FAILED] B. OS-1: observing does not perturb the process being observed'
+# Case B fails only on the ring arm: the ring got slower, the regression the
+# lane exists to catch.
+mp_other_check="${scratch}/mp-other-check.out"
+swap "${medwrite_check}" "${medown_check}" <"${mp_known}" |
+  swap '    medWrite was 29' '    medOwn was 63' >"${mp_other_check}"
+# Case B fails the known check and the ring arm's.
+mp_two_checks="${scratch}/mp-two-checks.out"
+swap "${medwrite_check}" "${medown_failure}"$'\n'"${medwrite_check}" <"${mp_known}" >"${mp_two_checks}"
+# Case A fails as well.
+mp_second_case="${scratch}/mp-second-case.out"
+swap '  [OK] A. saturation: delivered + dropped == produced, and nothing is torn' \
+  $'    test_shm_lease_obs_multiprocess.nim(1077, 25): Check failed: perProducer[p] > 0\n    perProducer[p] was 0\n  [FAILED] A. saturation: delivered + dropped == produced, and nothing is torn' \
+  <"${mp_known}" >"${mp_second_case}"
+# The run died after case B: C, D and E never reported.
+mp_ended_early="${scratch}/mp-ended-early.out"
+{
+  sed -n '1,/^  \[FAILED] B\. /p' "${mp_known}"
+  echo 'SIGSEGV: Illegal storage access. (Attempt to read from nil?)'
+  echo "Error: execution of an external program failed: '/tmp/mp'"
+} >"${mp_ended_early}"
+# Every case passed.
+mp_all_pass="${scratch}/mp-all-pass.out"
+drop "${medwrite_check}" <"${mp_known}" | drop '    medWrite was 29' |
+  drop '    PerturbLimitPermille was 50' | drop "Error: execution of an external program failed: '/tmp/mp'" |
+  swap "${case_b_failed}" '  [OK] B. OS-1: observing does not perturb the process being observed' >"${mp_all_pass}"
+
+# A consumer whose multiprocess suite is not a revision the known failure was
+# recorded against: what nim-shm-lease looks like once case B is recalibrated.
+recalibrated="${scratch}/recalibrated-shm-lease"
+mkdir -p "${recalibrated}/src/shm_lease" "${recalibrated}/tests"
+echo 'import shm_queue/ring' >"${recalibrated}/src/shm_lease/obsring.nim"
+echo 'import shm_lease/obsring' >"${recalibrated}/src/shm_lease.nim"
+echo '# the obsring suite' >"${recalibrated}/tests/test_shm_lease_obsring.nim"
+echo '# the multiprocess suite, case B recalibrated' >"${recalibrated}/tests/test_shm_lease_obs_multiprocess.nim"
+git -C "${recalibrated}" init -q
+git -C "${recalibrated}" add -A
+
+# known_control LABEL OS CONSUMER MULTIPROCESS-OUTPUT MULTIPROCESS-EXIT OBSRING-EXIT WANT COUNTS MUST [MUST-NOT]
+#   WANT    pass (exit 0) or fail (non-zero, and not the 2 of a refusal);
+#   COUNTS  what the final TEST-COUNTS line must contain;
+#   MUST, MUST-NOT  an ERE some line of the driver's output must / must not match.
+known_control() {
+  local label="$1" os="$2" consumer="$3" output="$4" mp_rc="$5" ob_rc="$6" want="$7" counts="$8" must="$9" mustnot="${10:-}"
+  local dir="${scratch}/canned-${label}" log="${scratch}/known-${label}.log" rc=0 ok=1 last
+  mkdir -p "${dir}"
+  cp "${output}" "${dir}/test_shm_lease_obs_multiprocess.out"
+  echo "${mp_rc}" >"${dir}/test_shm_lease_obs_multiprocess.rc"
+  if [[ "${ob_rc}" -eq 0 ]]; then
+    echo '  [OK] the obsring suite (canned)'
+  else
+    echo '  [FAILED] the obsring suite (canned)'
+  fi >"${dir}/test_shm_lease_obsring.out"
+  echo "${ob_rc}" >"${dir}/test_shm_lease_obsring.rc"
+  # No GitHub annotation or step summary from a canned run.
+  PATH="${fakebin}:${PATH}" DOWNSTREAM_CANNED="${dir}" DOWNSTREAM_CANNED_OS="${os}" \
+    GITHUB_ACTIONS='' GITHUB_STEP_SUMMARY='' \
+    bash "${driver}" --shm-queue "${root}" --shm-lease "${consumer}" --only shm-lease >"${log}" 2>&1 || rc=$?
+  last="$(tail -n 1 "${log}")"
+  if [[ "${want}" == pass ]]; then
+    [[ "${rc}" -eq 0 ]] || ok=0
+  else
+    [[ "${rc}" -ne 0 && "${rc}" -ne 2 ]] || ok=0
+  fi
+  [[ "${last}" == "TEST-COUNTS: "* && "${last} " == *" ${counts} "* ]] || ok=0
+  grep -Eq -- "${must}" "${log}" || ok=0
+  if [[ -n "${mustnot}" ]] && grep -Eq -- "${mustnot}" "${log}"; then ok=0; fi
+  if [[ "${ok}" -eq 1 ]]; then
+    pass "${label}: the job ${want/%pass/passe}s (exit ${rc}) with ${counts}"
+  else
+    fail "${label}: the job must ${want} with ${counts} (it exited ${rc}; last line: ${last})"
+    { grep -E '^downstream: (PASS|FAIL|KNOWN|LAPSED|error)' "${log}" || true; } | sed 's/^/        /'
+  fi
+}
+mp_step='nim-shm-lease tests/test_shm_lease_obs_multiprocess\.nim'
+known_control lone-case-b-medwrite-on-linux Linux "${lease_dir}" "${mp_known}" 1 0 pass 'failed=0 known=1' \
+  "^downstream: KNOWN ${mp_step} .*2026-11-15" '^downstream: (FAIL|LAPSED) '
+known_control case-b-fails-the-ring-arm-instead Linux "${lease_dir}" "${mp_other_check}" 1 0 fail 'failed=1 known=0' \
+  "^downstream: FAIL ${mp_step}" '^downstream: KNOWN '
+known_control case-b-fails-a-second-check Linux "${lease_dir}" "${mp_two_checks}" 1 0 fail 'failed=1 known=0' \
+  "^downstream: FAIL ${mp_step}" '^downstream: KNOWN '
+known_control case-a-fails-too Linux "${lease_dir}" "${mp_second_case}" 1 0 fail 'failed=1 known=0' \
+  "^downstream: FAIL ${mp_step}" '^downstream: KNOWN '
+known_control run-ends-after-case-b Linux "${lease_dir}" "${mp_ended_early}" 1 0 fail 'failed=1 known=0' \
+  "^downstream: FAIL ${mp_step}" '^downstream: KNOWN '
+known_control lone-case-b-medwrite-on-macos Darwin "${lease_dir}" "${mp_known}" 1 0 fail 'failed=1 known=0' \
+  "^downstream: FAIL ${mp_step}" '^downstream: KNOWN '
+known_control known-failure-beside-a-failing-suite Linux "${lease_dir}" "${mp_known}" 1 1 fail 'failed=1 known=1' \
+  '^downstream: FAIL nim-shm-lease tests/test_shm_lease_obsring\.nim'
+known_control every-case-passes Linux "${lease_dir}" "${mp_all_pass}" 0 0 pass 'failed=0 known=0' \
+  "^downstream: PASS ${mp_step}" '^downstream: (FAIL|KNOWN|LAPSED) '
+known_control recalibrated-case-b-still-failing Linux "${recalibrated}" "${mp_known}" 1 0 fail 'failed=1 known=0' \
+  '^downstream: LAPSED ' '^downstream: KNOWN '
+known_control recalibrated-case-b-passing Linux "${recalibrated}" "${mp_all_pass}" 0 0 fail 'failed=0 known=0' \
+  '^downstream: LAPSED '
 
 if [[ "${failures}" -gt 0 ]]; then
   echo "downstream-lane: FAIL (${failures})"

@@ -257,5 +257,8 @@ jobs:
 
       - name: Run the consumers against this revision
         # The driver's TEST-COUNTS line is the last line of this step's log.
+        # Its `known=` count is the one consumer failure the Linux leg
+        # accepts (README "Downstream lane"); the driver then names it in the
+        # step summary and a warning annotation, so that run is not green.
         shell: bash
         run: bash ci/downstream-consumers.sh
