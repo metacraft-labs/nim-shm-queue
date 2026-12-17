@@ -29,7 +29,7 @@ the threads of one process share.
 A change here is tested against the consumer before it lands. The
 `downstream` job in `.github/workflows/ci-reprobuild.yml` runs on Linux and
 macOS. It clones `nim-shm-lease`, `io-mon` and `reprobuild` at the head of
-their `dev` branches and runs `ci/downstream-consumers.sh`. The script runs
+their `agents` branches (the default branch where one has none) and runs `ci/downstream-consumers.sh`. The script runs
 nim-shm-lease's observation-ring tests and a `nim check` of its library, with
 this checkout as the only `shm_queue` on the path. It also checks that io-mon
 and reprobuild still import no `shm_queue` module, and it fails, naming the

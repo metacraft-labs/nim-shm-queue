@@ -9,7 +9,7 @@
 #   the pins were weeks to months behind. The README's "Downstream lane"
 #   section describes the lane.
 #
-# WHO THE CONSUMERS ARE (measured at their `dev` heads, 2026-11-28)
+# WHO THE CONSUMERS ARE (measured at their `dev` heads, 2026-11-28; the lane now uses `agents`)
 #
 #   nim-shm-lease is the one repository whose code imports shm_queue: its
 #   observation ring (src/shm_lease/obsring.nim) embeds Layer 1 through
