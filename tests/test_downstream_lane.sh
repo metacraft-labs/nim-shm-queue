@@ -87,9 +87,16 @@ if [[ -z "${job}" ]]; then
   fail "the workflow has no 'downstream' job"
 else
   pass "the workflow has a 'downstream' job"
-  grep -Eq '^    if:' <<<"$(awk '/^  downstream:/{f=1; next} f && /^    steps:/{exit} f' "${workflow}")" &&
-    fail "the downstream job is conditional (a job-level 'if:'), so it can skip to green" ||
-    pass "the downstream job has no job-level condition"
+  # A pull request from a fork does not run on our runners. Every other event
+  # runs the job, and any other condition could skip it to green.
+  same_repo="    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository"
+  # The condition with its continuation lines: YAML joins deeper-indented
+  # lines to the value, so an extra term could hide on the next one.
+  condition="$(awk '/^  downstream:/{f=1; next} f && /^    steps:/{exit} f' "${workflow}" |
+    awk '/^    ["'\'']?if["'\'']?[[:space:]]*:/{c=1; print; next} /^    [^[:space:]]/{c=0} c && NF')"
+  [[ "${condition}" == "${same_repo}" ]] &&
+    pass "the downstream job's only condition is the same-repository one" ||
+    fail "the downstream job's condition is not exactly the same-repository one, so it can skip to green or run for a fork: '${condition}'"
   grep -q 'continue-on-error' <<<"${job}" &&
     fail "the downstream job uses continue-on-error, so it cannot fail CI" ||
     pass "the downstream job can fail CI"
