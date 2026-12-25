@@ -9,9 +9,8 @@
 ## paths, not a DSL dependency on the Repro engine package. Workspace
 ## reachability and the locked sibling checkout supply their source owner.
 ##
-## A Mode 1 / Mode 3 hybrid (per
-## ``reprobuild-specs/Three-Mode-Convention-System.md``) modelled on the
-## canonical ``nim-libvterm/repro.nim`` / ``reprobuild-test-adapters/repro.nim``
+## A hand-written recipe modelled on the canonical
+## ``nim-libvterm/repro.nim`` / ``reprobuild-test-adapters/repro.nim``
 ## / ``nim-stackable-hooks/repro.nim`` leaf recipes:
 ##
 ## * Declares the upstream tool floor via ``uses:`` so consumers that
@@ -26,8 +25,7 @@
 ## * Emits, per test file under ``tests/``, a BUILD edge
 ##   (``buildNimUnittest.build``) that compiles ``build/test-bin/<stem>``
 ##   and an EXECUTE edge (``edge.testBinary.run``) that runs it — the
-##   two-edge test template from ``reprobuild-specs/Package-Model.md``
-##   §"The test template", exactly as reprobuild's own ``repro.nim`` does
+##   two-edge test template, exactly as reprobuild's own ``repro.nim`` does
 ##   it. The BUILD halves collect into ``test-builds`` and the EXECUTE
 ##   halves into ``test`` so ``repro build test`` / ``repro test``
 ##   materialise the runnable closure (each execute edge transitively

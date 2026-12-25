@@ -1,5 +1,4 @@
-## Machine-readable benchmark results (metacraft-dev-guidelines
-## `policies/continuous-benchmarking.md` §2).
+## Machine-readable benchmark results.
 ##
 ## When the environment variable `SHMQ_BENCH_RESULTS_DIR` names a directory,
 ## `recordMetric` appends one entry to a JSON array in the

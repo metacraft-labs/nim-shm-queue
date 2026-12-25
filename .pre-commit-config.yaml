@@ -1,20 +1,18 @@
 # THE MCL STANDARD HOOK SET (`mcl-standard-hooks`), portable committed form,
 # COMPLETE.
 #
-# Required by name in
-# metacraft-dev-guidelines/policies/repo-requirements.md §4: "a repo opts in by
-# naming the set, not by enumerating hooks". §4.1 gives two adoption forms and
-# says which one is ours: a repo that consumes the devops-modules flake imports
-# `nixos-modules.modules.flake.git-hooks`; anything else -- and every Windows
-# developer -- copies the block from devops-modules'
+# Every repository must adopt the set whole, by its name, rather than choosing
+# hooks one by one, in one of two forms. A repo that consumes the devops-modules
+# flake imports `nixos-modules.modules.flake.git-hooks`; anything else -- and
+# every Windows developer -- copies the block from devops-modules'
 # `git-hooks/mcl-standard-hooks.yaml` into a committed
-# `.pre-commit-config.yaml` and pins `rev:` to a devops-modules sha.
+# `.pre-commit-config.yaml` and pins `rev:` to a devops-modules sha. This repo
+# uses the second form.
 #
 # THIS FILE IS THE RULE SET, NOT A FLAKE MODULE. The repo's `flake.nix` exists
 # to give CI and `repro.nim` a standalone dev env; it provides the tools these
 # hooks run (`language: system` entries, prek, uv) and deliberately installs
-# no hooks of its own, so it never competes with this committed config (§4.1:
-# "the flake provides the tools, the committed config provides the rules").
+# no hooks of its own, so it never competes with this committed config.
 # Windows developers, who have no Nix, use this same file.
 #
 # Install:  prek install --install-hooks     (or: pre-commit install)
@@ -60,8 +58,6 @@ repos:
   # --- Formatting and style. `language: system`, so the tool comes from the
   # --- dev env (Nix devShell on Linux/macOS, winget/scoop/chocolatey on
   # --- Windows) rather than from a hook environment this file would pin per OS.
-  # --- This is the agent-harbor pattern: the flake provides the TOOLS, the
-  # --- committed config provides the RULES.
   - repo: local
     hooks:
       - id: editorconfig-checker

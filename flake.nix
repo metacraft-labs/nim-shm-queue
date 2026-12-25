@@ -33,11 +33,9 @@
           # `repro.nim`.
           #
           # No shellHook installs git hooks. The rules live in the committed
-          # `.pre-commit-config.yaml` (metacraft-dev-guidelines
-          # repo-requirements.md section 4.1: the flake provides the tools, the
-          # committed config provides the rules), installed with
-          # `prek install`. The shell only provides the tools that config runs:
-          # its `language: system` hooks and `uv`, without which prek cannot
+          # `.pre-commit-config.yaml`, installed with `prek install`. The
+          # shell only provides the tools that config runs: its
+          # `language: system` hooks and `uv`, without which prek cannot
           # build the python hook environments on NixOS.
           devShells.default = pkgs.mkShell {
             packages = with pkgs; [

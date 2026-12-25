@@ -1,6 +1,6 @@
 ## Justfile — nim-shm-queue.
 ##
-## Recipe taxonomy (per `codetracer-specs/Repo-Requirements.md`):
+## Recipe taxonomy:
 ##   * Top-level aggregates: `build`, `test`, `lint`, `format` / `fmt`.
 ##     `build` and `test` run `repro build` / `repro test`: the graph in
 ##     `repro.nim` builds and runs the L1 (byte-blob ring) + L2 (typed

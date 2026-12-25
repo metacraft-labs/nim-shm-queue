@@ -45,8 +45,8 @@ const
   LevelsBelowRoot = 1
     ## How many directories this file sits below the checkout root.
   BenchSelector = @["linux", "x64", "benchmark"]
-    ## The dedicated Linux benchmark runner (metacraft-dev-guidelines
-    ## `continuous-benchmarking.md` §4), in the order written there.
+    ## The dedicated Linux benchmark runner's labels, in the order
+    ## `benchmark.yml` writes them.
   HelperModules = @["bench_results"]
     ## `benchmarks/bench_*.nim` modules that are imported by the benchmarks
     ## rather than run (no `isMainModule`).  Listed by name, not detected, so a

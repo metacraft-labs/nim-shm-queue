@@ -66,8 +66,7 @@ tests/test_downstream_lane.sh         # wiring, the broken-ring control, the cen
 tests/test_downstream_lane.sh --known-red-only   # wiring and the known-red control: no consumer, no Nix
 ```
 
-Every layer has its own agnostic tests + benchmarks. See
-`reprobuild-specs/Shm-Queue-Library.md`.
+Every layer has its own agnostic tests + benchmarks.
 
 ## CI
 

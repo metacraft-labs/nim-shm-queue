@@ -11,8 +11,7 @@ name: Benchmark
 # regressed rather than that a neighbour was busy. The selector must not
 # contain `self-hosted`: that runner registers with no default labels, and a
 # job asking for one would never be scheduled. `linux, x64` keep it off the
-# macOS benchmark runner. See metacraft-dev-guidelines
-# `policies/continuous-benchmarking.md` §4. This is also why the run is not an
+# macOS benchmark runner. Needing that runner is also why the run is not an
 # execute edge in `repro test`, which runs on the shared runners of
 # `ci-reprobuild.yml` (see the header of `repro.nim`).
 #
