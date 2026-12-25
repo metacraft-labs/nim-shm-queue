@@ -71,6 +71,11 @@ jobs:
           owner: metacraft-labs
 
       - name: Setup dev env (reprobuild flavor)
+        # Without a limit a stuck setup holds its runner for the job's full six
+        # hours, and there are few Windows ARM64 runners. The slowest setup
+        # that succeeded took about two hours: that leg had to compile the
+        # build engine first.
+        timeout-minutes: 180
         # setup-dev-env clones the siblings listed in .github/sibling-repos
         # (reprobuild, whose vendored nim-serialization/faststreams/stew
         # sources the L2 suite compiles against) at the workspace-lock-pinned
