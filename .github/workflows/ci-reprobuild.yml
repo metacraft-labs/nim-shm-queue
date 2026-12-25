@@ -20,8 +20,22 @@ on:
     branches: [main, dev, stable]
 
 jobs:
+  # Linux arm64 jobs run on GitHub's own ARM runners. The called workflow
+  # makes the choice, with our runners as the fallback.
+  choose-linux-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: ubuntu-24.04-arm
+      fallback: '["self-hosted","linux","arm64"]'
+
   reprobuild:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: choose-linux-arm64
+    permissions:
+      contents: read
     name: ${{ matrix.os }}-${{ matrix.arch }} — repro build/test ${{ matrix.os == 'windows' && matrix.arch == 'arm64' && '(x64 emulation)' || '' }}
     strategy:
       fail-fast: false
@@ -32,7 +46,7 @@ jobs:
             runner: [self-hosted, linux, x64]
           - os: linux
             arch: arm64
-            runner: [self-hosted, linux, arm64]
+            # no `runner`: choose-linux-arm64 names it
           - os: macos
             arch: arm64
             runner: [self-hosted, macos, arm64]
@@ -42,7 +56,7 @@ jobs:
           - os: windows
             arch: arm64
             runner: [self-hosted, windows, arm64]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     env:
       # Reprobuild and its monitor currently target x64 on Windows, so the
       # ARM64 host runs this leg as x64 under emulation. The reprobuild DIY

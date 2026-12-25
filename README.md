@@ -73,7 +73,8 @@ Every layer has its own agnostic tests + benchmarks.
 Two workflows run on GitHub Actions:
 
 - **`.github/workflows/ci-reprobuild.yml`** — on the shared self-hosted
-  runners (Linux x64/arm64, macOS arm64, Windows x64/arm64): `repro build`
+  runners (Linux x64, macOS arm64, Windows x64/arm64) and on GitHub's ARM
+  runners (Linux arm64): `repro build`
   compiles every test and both benchmarks (the benchmarks only
   compile-checked), and `repro test` runs every test.
 - **`.github/workflows/benchmark.yml`** — `just bench` on the dedicated
