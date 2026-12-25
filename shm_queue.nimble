@@ -28,17 +28,17 @@ proc srzPaths(): string =
       result.add " --path:" & p
 
 task test, "Run the layer-agnostic test suite":
-  # Layer 1 (SHM-QUEUE-L1): the byte-blob ring coordination corner cases.
+  # Layer 1 (byte-blob ring): the ring coordination corner cases.
   exec "nim c -r --hints:off --threads:on --warning:BareExcept:off " &
     "tests/test_ring_byte_blobs.nim"
-  # Layer 1 (SHM-QUEUE-L1): the opBlockProducer lossless overflow policy.
+  # Layer 1 (byte-blob ring): the opBlockProducer lossless overflow policy.
   exec "nim c -r --hints:off --threads:on --warning:BareExcept:off " &
     "tests/test_ring_block_producer.nim"
   # Every Nim compile in this checkout keeps its nimcache in the checkout.
   exec "nim c -r --hints:off tests/test_nimcache_is_worktree_local.nim"
   # CI runs the throughput benchmarks on the dedicated benchmark runner.
   exec "nim c -r --hints:off tests/test_bench_runs_in_ci.nim"
-  # Layer 2 (SHM-QUEUE-L2): the typed (T, Format) spectrum suite.
+  # Layer 2 (typed queue): the typed (T, Format) spectrum suite.
   if fileExists("tests/test_typed_queue_nim_spectrum.nim"):
     exec "nim c -r --hints:off --threads:on --warning:BareExcept:off" &
       srzPaths() & " tests/test_typed_queue_nim_spectrum.nim"

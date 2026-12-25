@@ -1,8 +1,8 @@
 ## The throughput benchmarks are RUN by CI, on the dedicated benchmark runner.
 ##
 ## WHY.  `benchmarks/bench_*.nim` are tests, not just measurements: each exits
-## non-zero below the spec's ~946K ops/s goal (`Shm-Queue-Library.md` §4: "fail
-## the bench if below goal (CI-gate-able)").  For a long time nothing ran them.
+## non-zero below the ~946K ops/s throughput goal, and that exit is meant to be
+## a gate CI can fail on.  For a long time nothing ran them.
 ## `repro.nim` compile-checks the benchmarks and deliberately has no execute
 ## edge for them, and the only workflow, `ci-reprobuild.yml`, runs `repro build`
 ## / `repro test` -- so the goal check was a gate no gate ever evaluated.  The
@@ -297,7 +297,7 @@ for wf in workflowFiles:
 
 if benchWorkflows.len == 0:
   fail("no workflow under .github/workflows has a job on " & $BenchSelector &
-       " that runs `just bench`: the benchmarks' goal check (spec §4) is " &
+       " that runs `just bench`: the benchmarks' ~946K ops/s goal check is " &
        "never evaluated by CI")
 
 echo "bench-in-ci: [b] that workflow fires on push to dev and on dispatch"
@@ -373,6 +373,6 @@ else:
 
 if failures > 0:
   echo "bench-in-ci: FAILED, ", failures, " failure(s): the throughput goal ",
-    "of Shm-Queue-Library.md §4 is not evaluated by CI as wired."
+    "(~946K ops/s, a miss fails the benchmark) is not evaluated by CI as wired."
   quit(1)
 echo "bench-in-ci: PASS"

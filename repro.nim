@@ -33,7 +33,7 @@
 ## * Emits, per benchmark file under ``benchmarks/``, a BUILD-ONLY edge
 ##   (compile-check, no execute) that collects into ``test-builds`` so the
 ##   benchmarks never bit-rot. The perf run itself — whose goal miss fails
-##   the run (``Shm-Queue-Library.md`` §4) — is gated by
+##   the run (a benchmark below its ~946K ops/s goal is a failure) — is gated by
 ##   ``.github/workflows/benchmark.yml``, which runs ``just bench`` on the
 ##   dedicated, CPU-isolated benchmark runner. It is deliberately NOT an
 ##   EXECUTE edge in ``repro test``: a throughput verdict taken on a shared or
@@ -218,7 +218,7 @@ package shm_queue:
     task "bump-version", command = "just bump-version", description = "Bump version number (version.txt)"
 
   build:
-    # Two-edge test template (Package-Model.md §"The test template"): one
+    # Two-edge test template (as in reprobuild's own ``repro.nim``): one
     # compile BUILD edge + one EXECUTE edge per test file. BUILD halves
     # collect into ``test-builds`` (compile-only verification); EXECUTE
     # halves collect into ``test`` so ``repro test`` / ``repro build test``

@@ -303,10 +303,10 @@ else:
 # --- consumer-liveness token -----------------------------------------------
 #
 # A blocking producer must never wedge a monitored process against a dead or
-# absent consumer (LF-4). The consumer registers its (pid, boot) and an `alive`
-# flag; a waiting producer re-checks on every wake. Liveness is boot-guarded
-# (a pid from a previous boot is meaningless) and, where cross-process segments
-# exist, probed with `kill(pid, 0)`.
+# absent consumer: it fails fast instead. The consumer registers its (pid,
+# boot) and an `alive` flag; a waiting producer re-checks on every wake.
+# Liveness is boot-guarded (a pid from a previous boot is meaningless) and,
+# where cross-process segments exist, probed with `kill(pid, 0)`.
 
 proc registerConsumer*(base: ShmBase) =
   ## Consumer side: publish this process as the live drainer. Call once before

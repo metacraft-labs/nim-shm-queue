@@ -2,9 +2,9 @@ name: Benchmark
 
 # Runs `just bench`: the Layer-1 ring and Layer-2 typed-queue throughput
 # benchmarks. Each benchmark exits non-zero when its throughput falls below
-# the ~946K ops/s goal, and Shm-Queue-Library.md §4 asks for exactly that to
-# be a gate ("fail the bench if below goal (CI-gate-able)"). So a goal miss
-# fails this job; nothing here softens it.
+# the ~946K ops/s goal, and that miss is meant to be a gate: a benchmark below
+# its goal is a failed benchmark, and CI must be able to fail on it. So a goal
+# miss fails this job; nothing here softens it.
 #
 # The job runs on the dedicated benchmark runner, `[linux, x64, benchmark]`:
 # a single, CPU-isolated instance with no co-tenancy, so a miss means the ring
@@ -96,7 +96,7 @@ jobs:
 
       - name: just bench
         # Builds both benchmarks at -d:release and runs them. Below-goal
-        # throughput exits non-zero and fails the job (spec §4).
+        # throughput (under ~946K ops/s) exits non-zero and fails the job.
         env:
           REPRO_TOOL_PROVISIONING: nix
           SHMQ_BENCH_RESULTS_DIR: bench-results

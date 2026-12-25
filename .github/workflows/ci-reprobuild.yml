@@ -165,7 +165,8 @@ jobs:
   #
   # LINUX AND macOS. The cross-process segment, and nim-shm-lease's
   # cross-process observation ring with it, exist on both and nowhere else
-  # (Shm-Queue-Library.md §2a); the multiprocess suite forks real producers.
+  # (elsewhere only the process-local segment is built, see
+  # `shmSegmentSupported`); the multiprocess suite forks real producers.
   # nim-shm-lease's ring had only ever run on macOS before this lane.
   #
   # A MISSING CONSUMER IS AN ERROR, NEVER A SKIP: every clone fails the job

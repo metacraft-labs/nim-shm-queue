@@ -1,4 +1,4 @@
-## Layer-1 push+drain throughput benchmark (spec §4).
+## Layer-1 push+drain throughput benchmark; exits non-zero below its goal.
 ##
 ## Measures single-producer and N-producer push+drain ops/s for the byte-blob
 ## ring, and prints ops/s + p50/p99 per-op latency. The goal is >= the ~946K

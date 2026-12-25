@@ -1,4 +1,4 @@
-## Layer-2 (`shm_queue/typed_queue`) — the FULL Nim type spectrum (spec §3.2).
+## Layer-2 (`shm_queue/typed_queue`) — the FULL Nim type spectrum.
 ##
 ## Parametric roundtrip (`push` then `tryDrainOne` yields an equal value) across
 ## the whole Nim type spectrum, mirroring nim-serialization's

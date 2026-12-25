@@ -93,7 +93,7 @@ else
   grep -q 'continue-on-error' <<<"${job}" &&
     fail "the downstream job uses continue-on-error, so it cannot fail CI" ||
     pass "the downstream job can fail CI"
-  # Both platforms with a cross-process segment (Shm-Queue-Library §2a).
+  # Both platforms with a cross-process segment (Linux and macOS only).
   for os in linux macos; do
     grep -Eq "runner: \\[self-hosted, ${os}, " <<<"${job}" &&
       pass "the downstream job runs on ${os}" ||

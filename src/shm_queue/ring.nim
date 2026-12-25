@@ -6,10 +6,11 @@
 ## The coordination protocol is ported VERBATIM IN SHAPE from the two proven
 ## copies:
 ##   * `reprobuild/libs/repro_shm_index/src/repro_shm_index/ring.nim`
-##     (the AC-2 MPSC submission ring) + its `segment.nim` (versioned +
-##     boot-guarded mmap segment).
-##   * `io-mon/src/io_mon/shm/dep_queue.nim` (io-mon-DEP-SHM). This module is
-##     exactly that ring MINUS the MonitorRecord codec — the codec is Layer 2/3.
+##     (the action cache's MPSC submission ring) + its `segment.nim`
+##     (versioned + boot-guarded mmap segment).
+##   * `io-mon/src/io_mon/shm/dep_queue.nim` (io-mon's shared-memory
+##     dependency queue). This module is exactly that ring MINUS the
+##     MonitorRecord codec — the codec is Layer 2/3.
 ##
 ## Reservation protocol (bounded, drop-on-full SIGNALLED):
 ##   * `tail` is a monotonically increasing u64 ticket counter, CAS-bumped by
@@ -47,7 +48,9 @@ type
   OverflowPolicy* = enum
     ## Compile-time overflow discipline. Selected per instantiation so each ring
     ## is monomorphized to branch-free code (no runtime policy check on the hot
-    ## path). See `Shm-Queue-Library.md` / `io-mon-Lossless-Event-Capture.md` §4.1.
+    ## path). The action cache can afford to lose a submission, so it drops and
+    ## counts; io-mon's dependency capture must lose nothing, so its producers
+    ## wait for a slot instead.
     opDropSignalled ## action cache: on full bump `dropped`, return `prDropped`.
     opBlockProducer ## io-mon deps: on full WAIT for a slot; never drop.
 
@@ -63,11 +66,12 @@ type
     prDropped      ## ring full: SIGNALLED drop (`opDropSignalled` only)
     prOversize     ## blob longer than the segment's `maxBlobLen`: ring unchanged
     prConsumerGone ## `opBlockProducer` only: waited, but the consumer is dead/
-                   ## absent (liveness token) — fail fast, never hang (LF-4)
+                   ## absent (liveness token) — fail fast, never hang
     prExhausted    ## `tail` is 2^64 − 1: the tickets are used up. Nothing was
                    ## reserved or written and no drop was counted; the segment
-                   ## must be recreated (`Shm-Queue-Library.md` §1b, "Counters
-                   ## never wrap")
+                   ## must be recreated (the 64-bit counters never wrap: a
+                   ## wrapped `tail` would read as an empty ring and lose the
+                   ## record, so the ring fails closed instead)
 
   DrainResult* = enum
     drEmpty       ## nothing to drain (empty ring, or head slot not yet published)
@@ -76,7 +80,8 @@ type
     drMalformed   ## the published slot's stored length exceeds `maxBlobLen`
                   ## (a producer wrote a length the slot cannot hold): the
                   ## record was retired without being copied, and the consumer
-                  ## counts it as a drop (`Shm-Queue-Library.md` §1b)
+                  ## counts it as a drop (the consumer does not trust the
+                  ## producers' bytes)
 
 func capacity*(r: ShmRing): int {.inline.} = r.seg.capacity
 func maxBlobLen*(r: ShmRing): int {.inline.} = r.seg.maxBlobLen
@@ -105,7 +110,7 @@ proc createBlockingRing*(path: string; cap, maxBlobLen: int;
   ## as `createRing`; only the producer's overflow discipline differs (it waits
   ## for a slot rather than dropping). The consumer should call
   ## `registerConsumer` before spawning producers so a waiting producer can
-  ## detect a dead consumer (LF-4).
+  ## detect a dead consumer and fail fast instead of hanging.
   if cap <= 0 or (cap and (cap - 1)) != 0 or maxBlobLen < 0:
     return ShmRing[opBlockProducer]()
   ShmRing[opBlockProducer](seg: createSegment(path, cap, maxBlobLen, boot))
@@ -310,7 +315,7 @@ proc tryPush*[p: static OverflowPolicy](r: var ShmRing[p];
   ## returns `prDropped` (SIGNALLED, never silent, never overwriting an unread
   ## slot). `opBlockProducer`: a full ring makes the producer WAIT for a slot
   ## (never drop) while the consumer is alive, returning `prConsumerGone` if
-  ## the consumer is dead/absent (never a hang — LF-4).
+  ## the consumer is dead/absent (never a hang).
   ##
   ## Either policy returns `prExhausted`, with the ring unchanged and no drop
   ## counted, once `tail` has reached 2^64 − 1 (the tickets are used up).
@@ -348,8 +353,9 @@ proc tryDrainOne*[p: static OverflowPolicy](r: var ShmRing[p];
   dr
 
 proc registerConsumer*(r: var ShmRing[opBlockProducer]) =
-  ## Consumer side: publish this process as the live drainer (LF-4). Call once
-  ## before producers may start waiting.
+  ## Consumer side: publish this process as the live drainer, so a waiting
+  ## producer can tell a live consumer from a dead one. Call once before
+  ## producers may start waiting.
   if r.seg.isValid: registerConsumer(r.seg.base)
 
 proc markConsumerGone*(r: var ShmRing[opBlockProducer]) =

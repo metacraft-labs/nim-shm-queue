@@ -3,15 +3,16 @@
 ## Recipe taxonomy:
 ##   * Top-level aggregates: `build`, `test`, `lint`, `format` / `fmt`.
 ##     `build` and `test` run `repro build` / `repro test`: the graph in
-##     `repro.nim` builds and runs the L1 (byte-blob ring) + L2 (typed
-##     `(T, Format)` spectrum) suites. `test-unit` is the L1 corner-case suite
-##     and `test-integration` the L2 cross-process typed-roundtrip suite, each
-##     run directly with the compiler (wired with the sibling
-##     `serialization`/`faststreams`/`stew` src paths L2 needs) for a quick
-##     edit loop.
+##     `repro.nim` builds and runs the Layer 1 (byte-blob ring) + Layer 2
+##     (typed `(T, Format)` spectrum) suites. `test-unit` is the Layer 1
+##     corner-case suite and `test-integration` the Layer 2 cross-process
+##     typed-roundtrip suite, each run directly with the compiler (wired with
+##     the sibling `serialization`/`faststreams`/`stew` src paths Layer 2
+##     needs) for a quick edit loop.
 ##   * `bench` builds and runs the throughput benchmarks; each exits non-zero
-##     below the spec's goal. CI runs it only on the dedicated benchmark
-##     runner (`.github/workflows/benchmark.yml`), never inside `repro test`.
+##     below its ~946K ops/s throughput goal. CI runs it only on the dedicated
+##     benchmark runner (`.github/workflows/benchmark.yml`), never inside
+##     `repro test`.
 ##   * `lint` is `nim check` over the umbrella + submodules + the test
 ##     files. `flake.nix` formatting is checked by the committed pre-commit
 ##     config's `nixfmt` hook.
@@ -57,7 +58,7 @@ srz-paths := ```
     echo "$p"
     ```
 
-# --- Default targets (per Repo-Requirements.md) ---
+# --- Default targets (the standard `build` / `test` entry points) ---
 
 # Build: compile all five tracked test modules without executing them, through
 # the reprobuild graph (`repro.nim`). CI runs the same command.
@@ -73,7 +74,7 @@ test:
 # The two recipes below run one layer directly with the compiler, for a quick
 # edit loop. They are not the build or test entry points.
 
-# L1 (SHM-QUEUE-L1): byte-blob MPSC ring coordination corner cases.
+# Layer 1 (byte-blob ring): MPSC ring coordination corner cases.
 test-unit:
     @mkdir -p test-logs
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_ring_byte_blobs_d {{src-paths}} \
@@ -86,7 +87,7 @@ test-unit:
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_bench_runs_in_ci_d {{src-paths}} \
         tests/test_bench_runs_in_ci.nim 2>&1 | tee -a test-logs/test-unit.log
 
-# L2 (SHM-QUEUE-L2): typed `(T, Format)` spectrum + cross-process roundtrip.
+# Layer 2 (typed queue): typed `(T, Format)` spectrum + cross-process roundtrip.
 test-integration:
     @mkdir -p test-logs
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_typed_queue_nim_spectrum_d {{src-paths}} {{srz-paths}} \
@@ -103,7 +104,7 @@ bench-check:
         benchmarks/bench_typed_queue.nim 2>&1 | tee -a test-logs/bench-check.log
 
 # Run the benchmarks (release + threads). Each exits non-zero below the
-# spec's throughput goal, and the script's `pipefail` carries that exit
+# ~946K ops/s throughput goal, and the script's `pipefail` carries that exit
 # through the `| tee`, so a goal miss fails the recipe. Results land in
 # `$SHMQ_BENCH_RESULTS_DIR` (default `bench-results/`): `throughput.json`
 # (bigger is better) and `latency.json` (smaller is better) in

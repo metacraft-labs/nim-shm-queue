@@ -1,4 +1,4 @@
-## Layer-1 (`shm_queue/ring`) coordination corner cases (spec §3.1).
+## Layer-1 (`shm_queue/ring`) coordination corner cases.
 ##
 ## The ring is exercised as a pure byte-blob MPSC coordination device: blob
 ## roundtrip at every boundary size, single-producer FIFO, wraparound past
@@ -408,7 +408,7 @@ suite "torn-write tolerance":
     checkFixed r.droppedCount() == droppedBefore + 1
     r.detach()
 
-  # Ticket exhaustion is fail-closed (spec §1b "Counters never wrap"). Ticket
+  # Ticket exhaustion is fail-closed (the 64-bit counters never wrap). Ticket
   # 2^64 − 2 is the last one: its `ready` is 2^64 − 1 and `tail` ends there.
   # A push that loads `tail` = 2^64 − 1 must be refused with `prExhausted` and
   # the ring unchanged, because reserving it would publish `ready = 0` (the
@@ -476,8 +476,8 @@ suite "torn-write tolerance":
 
 # --- hostile producer --------------------------------------------------------
 #
-# The producers are untrusted (spec §1b, "The consumer does not trust the
-# producers"): any process that maps the ring can write any of its bytes, so a
+# The producers are untrusted (the consumer does not trust the bytes they
+# write): any process that maps the ring can write any of its bytes, so a
 # PUBLISHED slot's `blobLen` can claim more than the slot holds. The drain must
 # retire such a record as `drMalformed` without copying it, so it can neither
 # hold every later record behind `head` for good (a consumer passing a
@@ -535,7 +535,7 @@ suite "hostile producer":
     check r.pendingCount() == 0
     # Retiring a malformed record is not a ring-full drop: the counter that
     # producers bump on a full ring does not move. Counting it is the
-    # consumer's call (spec §1b).
+    # consumer's call.
     check r.droppedCount() == 0
 
   test "a buffer larger than maxBlobLen never receives bytes past the slot":
@@ -872,7 +872,7 @@ suite "EmbeddedRing over a caller-owned region":
 suite "EmbeddedRing ticket exhaustion":
   test "an embedded ring refuses a push past the last ticket":
     # `EmbeddedRing` shares `pushBlob` with the segment-owning ring, so the
-    # boundary rule of spec §1b holds for it too. Its ring header sits at a
+    # never-wrap boundary rule holds for it too. Its ring header sits at a
     # non-zero `ringBase` here so the planted counters are its own.
     const
       cap = 4

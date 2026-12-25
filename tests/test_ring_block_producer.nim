@@ -1,11 +1,12 @@
-## Layer-1 `opBlockProducer` overflow policy (io-mon-Lossless-Event-Capture §4.1).
+## Layer-1 `opBlockProducer` overflow policy (the lossless one io-mon's
+## dependency capture uses: wait for a slot, never drop).
 ##
 ## The block-on-full ring must:
 ##   * behave identically to the drop ring on the uncontended path;
 ##   * WAIT for a slot rather than drop when full while the consumer is alive
-##     (LF-1: zero loss even under a tiny ring with many concurrent producers);
+##     (zero loss even under a tiny ring with many concurrent producers);
 ##   * fail fast with `prConsumerGone` — never hang — when the consumer is
-##     dead/absent (LF-4).
+##     dead/absent.
 ##
 ## The default `ShmRing` (bare, no policy) stays `opDropSignalled`; that is
 ## covered by `test_ring_byte_blobs`. Here we prove the new policy.
@@ -91,9 +92,9 @@ suite "opBlockProducer: uncontended parity with the drop ring":
     check consumerAlive(r.seg.base)
     r.detach()
 
-# --- LF-4: dead consumer -> prConsumerGone, never a hang -------------------
+# --- dead consumer -> prConsumerGone, never a hang -------------------------
 
-suite "opBlockProducer: dead consumer fails fast (LF-4)":
+suite "opBlockProducer: dead consumer fails fast":
   test "a full ring with a dead consumer returns prConsumerGone":
     crossProcessSegmentOnly("a forked, reaped child stands in for the dead consumer"):
       let path = freshPath("gone")
@@ -124,7 +125,7 @@ suite "opBlockProducer: dead consumer fails fast (LF-4)":
       check r.droppedCount() == 0    # never a drop
       r.detach()
 
-# --- ticket exhaustion (spec §1b "Counters never wrap") ----------------------
+# --- ticket exhaustion (the 64-bit counters never wrap; fail closed) --------
 
 suite "opBlockProducer: ticket exhaustion is fail-closed":
   test "a push past the last ticket returns prExhausted, never wraps or waits":
@@ -230,9 +231,9 @@ suite "opBlockProducer: a parked producer is woken across processes":
       r.markConsumerGone()
       r.detach()
 
-# --- LF-1: zero loss under backpressure, many processes, tiny ring ---------
+# --- zero loss under backpressure, many processes, tiny ring --------------
 
-suite "opBlockProducer: zero loss under backpressure (LF-1)":
+suite "opBlockProducer: zero loss under backpressure":
   test "N fork children each push M distinct blobs into a TINY ring; all arrive":
     crossProcessSegmentOnly("fork producers attach by path"):
       let path = freshPath("noloss")
@@ -289,8 +290,9 @@ suite "opBlockProducer: zero loss under backpressure (LF-1)":
         check WIFEXITED(st)
         check WEXITSTATUS(st) == 0 # every child pushed all records with no drop
 
-      # LF-1: exactly target distinct records crossed the tiny ring, none lost,
-      # none phantom, and the SIGNALLED drop counter is zero (nothing was dropped).
+      # Zero loss: exactly target distinct records crossed the tiny ring, none
+      # lost, none phantom, and the SIGNALLED drop counter is zero (nothing was
+      # dropped).
       check seen.len == target
       check r.droppedCount() == 0
       r.markConsumerGone()

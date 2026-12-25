@@ -1,4 +1,5 @@
-## Layer-2 encode+push+drain+decode throughput benchmark (spec §4).
+## Layer-2 encode+push+drain+decode throughput benchmark; exits non-zero below
+## its goal.
 ##
 ## Measures ops/s + p50/p99 latency for a representative record `T` under the
 ## library's compact binary flavor (`ShmBinary`), and reports the overhead versus
