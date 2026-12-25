@@ -38,6 +38,12 @@ wired up. It then runs the script against a copy with `initEmbeddedRing`
 renamed, and nim-shm-lease must fail on it. Then it checks that the import
 scan catches each import spelling.
 
+A consumer test that does not compile is not counted as a failing test: it
+never ran. The script reports it as `COMPILE-FAIL`, counts it in
+`compile-failed=` on the `TEST-COUNTS` line and exits 3, whatever else failed,
+so a library change that breaks a consumer's build reads as exactly that. It
+exits 2 when it refuses to run, and 1 for any other failure.
+
 One failure is known and does not fail the lane. Case B of nim-shm-lease's
 observation integration gate fails its `medWrite > PerturbLimitPermille`
 check on loaded Linux hosts. The check asserts that the IPC control arm costs

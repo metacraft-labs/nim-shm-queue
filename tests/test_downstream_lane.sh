@@ -16,6 +16,10 @@
 #      only the BROKEN copy has. A lane that resolved shm_queue from the
 #      `../nim-shm-queue` sibling, a flake input, a store path or a nimble
 #      package instead would pass here, and so would one that ran nothing.
+#      The failure is a compile failure, so the driver must also report it as
+#      one: exit 3, every consumer test `COMPILE-FAIL` and none `FAIL`, and
+#      `compile-failed=` on TEST-COUNTS. A driver that read a broken compile as
+#      a failing test fails this part.
 #   3. CENSUS CONTROL. The lane also checks that io-mon and reprobuild still
 #      import no shm_queue module (both did once; both dropped it). That check
 #      is a source scan, so it gets its own control: throwaway git checkouts
@@ -306,6 +310,27 @@ for consumer in shm-lease; do
     continue
   fi
   pass "${consumer}: the lane fails (exit ${rc})"
+  # The consumer tests did not compile, so the driver must say so, and must not
+  # count them as tests that ran and failed.
+  if [[ "${rc}" -eq 3 ]]; then
+    pass "${consumer}: the driver exits 3, its compile-failure status"
+  else
+    fail "${consumer}: the driver exited ${rc}, not 3: a compile failure was reported as a failing test"
+  fi
+  test_lines="$(grep -E '^downstream: (PASS|FAIL|COMPILE-FAIL|KNOWN) nim-shm-lease tests/' "${log}" || true)"
+  if [[ -z "${test_lines}" ]]; then
+    fail "${consumer}: the driver reported no consumer test at all"
+  elif grep -qvE '^downstream: COMPILE-FAIL ' <<<"${test_lines}"; then
+    fail "${consumer}: a consumer test that did not compile was not reported as COMPILE-FAIL:"
+    grep -vE '^downstream: COMPILE-FAIL ' <<<"${test_lines}" | sed 's/^/        /'
+  else
+    pass "${consumer}: every consumer test is reported as COMPILE-FAIL ($(grep -c . <<<"${test_lines}"))"
+  fi
+  if grep -qE '^TEST-COUNTS: .* compile-failed=[1-9][0-9]* ' "${log}"; then
+    pass "${consumer}: TEST-COUNTS counts them in compile-failed"
+  else
+    fail "${consumer}: TEST-COUNTS does not count the compile failures: $(grep '^TEST-COUNTS' "${log}" || echo none)"
+  fi
   # The failure has to be the mutation's. Every other copy of shm_queue (the
   # sibling checkout, a flake input, a store path) declares initEmbeddedRing,
   # so an undeclared initEmbeddedRing is the compiler reading the broken copy,

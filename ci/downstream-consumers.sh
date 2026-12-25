@@ -61,6 +61,14 @@
 #   suite fails, when a consumer or entry point is missing, when the census
 #   finds an importer the lane does not run, or when no suite ran.
 #
+#   A consumer test that does not COMPILE is not a failing test: it never ran,
+#   so it has no exit status of its own. It is reported as
+#   `downstream: COMPILE-FAIL <step> (nim c exit N)`, counted in
+#   `compile-failed=` and never in `failed=`, and never handed to the known-red
+#   classifier. Exit status: 3 when any consumer test did not compile, whatever
+#   else failed; 2 when the driver refuses to run; 1 for any other failure;
+#   0 otherwise.
+#
 # KNOWN RED
 #
 #   One failure is known and does not fail the lane: case B of nim-shm-lease's
@@ -195,7 +203,9 @@ echo "downstream: shm_queue under test: ${queue} @ $(describe "${queue}")"
 passed_suites=0
 failed_suites=0
 known_suites=0
+compile_failed_suites=0
 failed_names=()
+compile_failed_names=()
 known_lines=()
 
 record() {
@@ -208,6 +218,17 @@ record() {
     failed_names+=("${label}")
     echo "downstream: FAIL ${label} (exit ${rc})"
   fi
+}
+
+# A consumer test that did not compile. It never ran, so it is counted apart
+# from the failing tests and gets the driver's own exit status (3): a broken
+# compile (usually the library's API changing under a consumer) cannot be read
+# as a test that ran and failed.
+record_compile_failed() {
+  local label="$1" rc="$2"
+  compile_failed_suites=$((compile_failed_suites + 1))
+  compile_failed_names+=("${label}")
+  echo "downstream: COMPILE-FAIL ${label} (nim c exit ${rc})"
 }
 
 # A failed step that ci/classify-known-red.sh accepts as the lane's one known
@@ -305,10 +326,17 @@ run_shm_lease() {
         # the program as its own exit 1, which would hide a crash from the
         # known-red classifier. The run output is also kept in run/<test>.log,
         # the input of that classifier.
+        # A compile failure prints its own marker line, so the driver can tell
+        # it from the test running and failing: both would otherwise report
+        # the same non-zero status.
         build_and_run() {
-          local t="$1" n="$2"
+          local t="$1" n="$2" crc=0
           nim c "${flags[@]}" --nimcache:"$DOWNSTREAM_OUT/nimcache/$n" \
-            --out:"$DOWNSTREAM_OUT/bin/$n" "$t" || return $?
+            --out:"$DOWNSTREAM_OUT/bin/$n" "$t" || crc=$?
+          if [[ "${crc}" -ne 0 ]]; then
+            echo "downstream-compile-failed: nim-shm-lease $t"
+            return "${crc}"
+          fi
           mkdir -p "$DOWNSTREAM_OUT/run"
           "$DOWNSTREAM_OUT/bin/$n" 2>&1 | tee "$DOWNSTREAM_OUT/run/$n.log"
           return "${PIPESTATUS[0]}"
@@ -322,13 +350,16 @@ run_shm_lease() {
       ' _ "${lease_tests[*]}" "${lease_check}" ${nim_extra[@]+"${nim_extra[@]}"}
   ) 2>&1 | tee "${log}" || rc=$?
 
-  local seen=0 line step_rc label verdict
+  local seen=0 line step_rc label verdict compile_failed_labels
+  compile_failed_labels="$(sed -n 's/^downstream-compile-failed: //p' "${log}")"
   while IFS= read -r line; do
     step_rc="${line#downstream-step: }"
     label="${step_rc#* }"
     step_rc="${step_rc%% *}"
     seen=$((seen + 1))
-    if [[ "${step_rc}" != 0 && "${label}" == "nim-shm-lease ${known_red_test}" ]] &&
+    if [[ "${step_rc}" != 0 ]] && grep -Fxq -- "${label}" <<<"${compile_failed_labels}"; then
+      record_compile_failed "${label}" "${step_rc}"
+    elif [[ "${step_rc}" != 0 && "${label}" == "nim-shm-lease ${known_red_test}" ]] &&
       verdict="$(bash "${script_dir}/classify-known-red.sh" --os "$(uname -s)" \
         --exit "${step_rc}" --log "${out}/run/$(basename "${known_red_test}" .nim).log")"; then
       record_known "${label}" "${verdict}"
@@ -354,7 +385,7 @@ if [[ -z "${only}" || "${only}" == shm-lease ]]; then
   run_shm_lease
 fi
 
-total=$((passed_suites + failed_suites + known_suites))
+total=$((passed_suites + failed_suites + compile_failed_suites + known_suites))
 if [[ "${known_suites}" -gt 0 ]]; then
   echo "downstream: known failure (not a pass):"
   printf '  %s\n' "${known_lines[@]}"
@@ -369,9 +400,16 @@ if [[ "${failed_suites}" -gt 0 ]]; then
   echo "downstream: failed:"
   printf '  %s\n' "${failed_names[@]}"
 fi
-echo "TEST-COUNTS: suites=${total} passed=${passed_suites} failed=${failed_suites} known=${known_suites} census-consumers=${census_checked}"
+if [[ "${compile_failed_suites}" -gt 0 ]]; then
+  echo "downstream: did not compile (not a test failure):"
+  printf '  %s\n' "${compile_failed_names[@]}"
+fi
+echo "TEST-COUNTS: suites=${total} passed=${passed_suites} failed=${failed_suites} compile-failed=${compile_failed_suites} known=${known_suites} census-consumers=${census_checked}"
 if [[ "${total}" -eq 0 && "${only}" != census ]]; then
   echo "downstream: error: no consumer suite ran" >&2
   exit 1
+fi
+if [[ "${compile_failed_suites}" -gt 0 ]]; then
+  exit 3
 fi
 [[ "${failed_suites}" -eq 0 ]]
