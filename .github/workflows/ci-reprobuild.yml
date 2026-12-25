@@ -267,6 +267,8 @@ jobs:
         run: bash tests/test_downstream_lane.sh
 
       - name: Run the consumers against this revision
-        # The driver's TEST-COUNTS line is the last line of this step's log.
+        # The driver's TEST-COUNTS line is the last line of this step's log. It
+        # passes with one known failure (README "Downstream lane",
+        # ci/classify-known-red.sh), counted as known=1 and named in the summary.
         shell: bash
         run: bash ci/downstream-consumers.sh

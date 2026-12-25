@@ -1,0 +1,7 @@
+known 1
+other-assertion 1
+two-checks 1
+second-case 1
+fail-in-c 1
+raise-after 1
+pass 0

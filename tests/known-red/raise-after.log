@@ -1,0 +1,18 @@
+
+[Suite] M4 gate: the observation ring under real multi-process load
+  [A] 4 producers x 20000 rounds at distinct bases (canned)
+  [OK] A. saturation: delivered + dropped == produced, and nothing is torn
+  [B] median CPU overhead vs a no-observation control (canned)
+    /work/nim-shm-lease/tests/test_shm_lease_obs_multiprocess.nim(56, 19): Check failed: medWrite > PerturbLimitPermille
+    medWrite was 30
+    PerturbLimitPermille was 50
+/work/nim-shm-lease/tests/test_shm_lease_obs_multiprocess.nim(59) test_shm_lease_obs_multiprocess
+
+    Unhandled exception: canned failure after the medWrite check [IOError]
+  [FAILED] B. OS-1: observing does not perturb the process being observed
+  [C] quiet window (canned)
+  [OK] C. SM-1: a quiet ring costs ZERO consumer wakeups and no CPU
+  [D] SKIPPED: no in-process kernel syscall counter on this platform. (canned)
+  [OK] D. SM-2: a sustained non-empty ring is signalled exactly ONCE
+  [E] no daemon (canned)
+  [OK] E. the ring is usable with NO daemon attached, at another base

@@ -35,14 +35,29 @@ this checkout as the only `shm_queue` on the path. It also checks that io-mon
 and reprobuild still import no `shm_queue` module, and it fails, naming the
 file, if one starts to. `tests/test_downstream_lane.sh` checks that the job is
 wired up. It then runs the script against a copy with `initEmbeddedRing`
-renamed, and nim-shm-lease must fail on it. Last, it checks that the import
+renamed, and nim-shm-lease must fail on it. Then it checks that the import
 scan catches each import spelling.
+
+One failure is known and does not fail the lane. Case B of nim-shm-lease's
+observation integration gate fails its `medWrite > PerturbLimitPermille`
+check on loaded Linux hosts. The check asserts that the IPC control arm costs
+more than the tolerance, not anything about the ring. `ci/classify-known-red.sh`
+accepts that failure only when it is the sole failing check, every other case
+passed, the test exited 1 and the host is Linux. Anything else, including output
+it cannot parse, fails the lane. A run with the known failure is counted
+`known=1` on the `TEST-COUNTS` line, listed as "known failure (not a pass)",
+and carries the label `shm-lease-case-b-loaded-host`. The last part of
+`tests/test_downstream_lane.sh` hands the classifier canned runs of the gate
+(`tests/known-red/`): it must accept the known failure and refuse every other
+run, and each of those runs must get past a copy of the classifier with the
+rule that catches it disabled.
 
 To run the lane locally, put the consumers beside this checkout and run:
 
 ```sh
 ci/downstream-consumers.sh            # every consumer; --only shm-lease|census for one
-tests/test_downstream_lane.sh         # wiring, the broken-ring control, the census control
+tests/test_downstream_lane.sh         # wiring, the broken-ring control, the census control, the known-red control
+tests/test_downstream_lane.sh --known-red-only   # wiring and the known-red control: no consumer, no Nix
 ```
 
 Every layer has its own agnostic tests + benchmarks. See

@@ -21,6 +21,19 @@
 #      is a source scan, so it gets its own control: throwaway git checkouts
 #      that do import shm_queue, in each spelling Nim accepts, must make the
 #      driver refuse, and one that does not must pass.
+#   4. KNOWN-RED CONTROL. The driver lets exactly one failure through:
+#      case B of nim-shm-lease's observation integration gate failing
+#      `medWrite > PerturbLimitPermille` alone, on Linux
+#      (ci/classify-known-red.sh). Canned runs of that gate
+#      (tests/known-red/*.log, printed by Nim's own std/unittest, see
+#      tests/known-red/gen_fixtures.nim) and copies of them edited here are
+#      handed to the classifier. The known failure must be accepted. Case B
+#      failing another assertion or two, a second failing case, the same
+#      failure on macOS, a crash, a missing, renamed or extra case, a log it
+#      cannot parse, and every other control must be refused. Then each
+#      control is handed to a copy of the classifier with the rules that
+#      catch it disabled, which must ACCEPT it: so every control can go red,
+#      and every rule has a control that needs it.
 #
 # Nothing is mocked in halves 1 and 2: the consumer is a real checkout, built
 # by the real driver in this repository's dev shell. It defaults to the
@@ -30,15 +43,19 @@
 # checkouts because its subject is the scan itself: a real consumer that
 # imports shm_queue does not exist today, which is the point of the scan.
 #
-#   --wiring-only   run half 1 alone, which needs no consumer and no Nix.
+#   --wiring-only     run half 1 alone, which needs no consumer and no Nix.
+#   --known-red-only  run halves 1 and 4, which need no consumer and no Nix.
 
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 workflow="${root}/.github/workflows/ci-reprobuild.yml"
 driver="${root}/ci/downstream-consumers.sh"
+classifier="${root}/ci/classify-known-red.sh"
 wiring_only=0
+known_red_only=0
 [[ "${1:-}" == --wiring-only ]] && wiring_only=1
+[[ "${1:-}" == --known-red-only ]] && known_red_only=1
 
 failures=0
 pass() { echo "  ok    $*"; }
@@ -47,6 +64,11 @@ fail() { echo "  FAIL  $*"; failures=$((failures + 1)); }
 echo "downstream-lane: [1] the workflow runs the lane on pull requests"
 [[ -x "${driver}" ]] && pass "ci/downstream-consumers.sh exists and is executable" ||
   fail "ci/downstream-consumers.sh is missing or not executable"
+[[ -x "${classifier}" ]] && pass "ci/classify-known-red.sh exists and is executable" ||
+  fail "ci/classify-known-red.sh is missing or not executable"
+grep -q 'classify-known-red\.sh' "${driver}" &&
+  pass "the driver hands its failures to ci/classify-known-red.sh" ||
+  fail "the driver does not call ci/classify-known-red.sh"
 
 # The workflow's `on:` block (top-level, up to the next top-level key).
 on_block="$(awk '/^on:/{f=1; next} f && /^[^[:space:]#]/{exit} f' "${workflow}")"
@@ -122,6 +144,127 @@ if [[ "${scratch_name}" == */* || "${scratch_name}" == *$'\n'* ]]; then
 fi
 # shellcheck disable=SC2064  # bind the literal path now, never at exit time
 trap "rm -rf -- $(printf '%q' "${scratch}")" EXIT
+
+# ---------------------------------------------------------------------------
+# [4] the known-red classifier. A function, so --known-red-only can run it
+# without the consumers.
+# ---------------------------------------------------------------------------
+known_red_control() {
+  echo "downstream-lane: [4] the known-red classifier lets case B's medWrite failure through, and nothing else"
+  local canned="${root}/tests/known-red" dir="${scratch}/known-red"
+  mkdir -p "${dir}"
+  local f
+  for f in known other-assertion two-checks second-case fail-in-c raise-after pass; do
+    [[ -s "${canned}/${f}.log" ]] ||
+      { fail "tests/known-red/${f}.log is missing or empty"; return; }
+  done
+  # Edited copies of the known failure, for the cases std/unittest cannot be
+  # made to print from a canned program.
+  local known="${canned}/known.log"
+  local caseE="E. the ring is usable with NO daemon attached, at another base"
+  grep -v "\[OK\] ${caseE}" "${known}" >"${dir}/missing-case.log"
+  sed "s/\[OK\] ${caseE}/[OK] E. a renamed case/" "${known}" >"${dir}/renamed-case.log"
+  { cat "${known}"; echo "  [OK] F. a case the classifier does not know"; } >"${dir}/extra-case.log"
+  sed 's/^\[Suite\] .*/[Suite] another suite/' "${known}" >"${dir}/suite-renamed.log"
+  sed 's/\[FAILED\] B\./[OK] B./' "${known}" >"${dir}/b-reported-ok.log"
+  # The one Check failed line printed while case A runs, case B failing with
+  # no line of its own.
+  awk '/Check failed: /{next} {print}
+    /^  \[A\] /{print "    /work/x.nim(1, 1): Check failed: medWrite > PerturbLimitPermille"}' \
+    "${known}" >"${dir}/check-in-a.log"
+  awk '{print} /Check failed: /{print}' "${known}" >"${dir}/check-twice.log"
+  # Case B also failing through `expect`, or through `fail()` after a
+  # `checkpoint`: std/unittest prints neither as a `Check failed:` line.
+  awk '{print} /PerturbLimitPermille was /{print "    /work/x.nim(1, 1): Expect Failed, no exception was thrown."}' \
+    "${known}" >"${dir}/expect-in-b.log"
+  awk '{print} /PerturbLimitPermille was /{print "    the IPC control arm stopped early"}' \
+    "${known}" >"${dir}/checkpoint-fail-in-b.log"
+  : >"${dir}/empty.log"
+  printf 'Segmentation fault (core dumped)\nsomething else entirely\n' >"${dir}/garbage.log"
+
+  # label | os | exit | log | the rules that must be disabled for it to get
+  # through ("-": none, it must be accepted as it is; "none": no rule covers it)
+  local controls=(
+    "known|Linux|1|${known}|-"
+    "case B fails another assertion|Linux|1|${canned}/other-assertion.log|expr b-quiet"
+    "case B fails two assertions|Linux|1|${canned}/two-checks.log|one-check expr b-quiet"
+    "the medWrite check failed twice|Linux|1|${dir}/check-twice.log|one-check"
+    "case B also fails an expect|Linux|1|${dir}/expect-in-b.log|b-quiet"
+    "case B also fails after a checkpoint|Linux|1|${dir}/checkpoint-fail-in-b.log|b-quiet"
+    "a second failing case (A)|Linux|1|${canned}/second-case.log|others one-check"
+    "a second failing case through fail() (C)|Linux|1|${canned}/fail-in-c.log|others"
+    "case B raises after the check|Linux|1|${canned}/raise-after.log|crash b-quiet"
+    "the same failure on macOS|Darwin|1|${known}|os"
+    "the same log with exit 0|Linux|0|${known}|exit"
+    "the same log killed by a signal (exit 139)|Linux|139|${known}|exit"
+    "a passing run|Linux|0|${canned}/pass.log|exit b-failed one-check"
+    "case E missing|Linux|1|${dir}/missing-case.log|cases"
+    "case E renamed|Linux|1|${dir}/renamed-case.log|cases"
+    "an extra case|Linux|1|${dir}/extra-case.log|cases"
+    "another suite|Linux|1|${dir}/suite-renamed.log|suite"
+    "case B reported OK|Linux|1|${dir}/b-reported-ok.log|b-failed"
+    "the check failed while case A ran|Linux|1|${dir}/check-in-a.log|in-b"
+    "an empty log|Linux|1|${dir}/empty.log|suite cases b-failed one-check"
+    "a log that is not the gate's|Linux|1|${dir}/garbage.log|suite cases b-failed one-check crash"
+    "no log at all|Linux|1|${dir}/no-such.log|none"
+  )
+  local entry label os status log rules out rc rule mutant n covered=" "
+  for entry in "${controls[@]}"; do
+    IFS='|' read -r label os status log rules <<<"${entry}"
+    rc=0
+    out="$(bash "${classifier}" --os "${os}" --exit "${status}" --log "${log}" 2>&1)" || rc=$?
+    if [[ "${rules}" == - ]]; then
+      if [[ "${rc}" -eq 0 && "${out}" == "known-red: KNOWN "* && "${out}" == *"; label: shm-lease-case-b-loaded-host" ]]; then
+        pass "known-red: accepted, with its label: ${label}"
+      else
+        fail "known-red: the known failure was not accepted (exit ${rc}): ${out}"
+      fi
+      continue
+    fi
+    if [[ "${rc}" -eq 1 && "${out}" == "known-red: NOT KNOWN: "* ]]; then
+      pass "known-red: refused: ${label}"
+    else
+      fail "known-red: NOT refused (exit ${rc}): ${label}: ${out}"
+    fi
+    [[ "${rules}" == none ]] && continue
+    # The same control against a classifier too generous to catch it.
+    mutant="${dir}/classifier-without-${rules// /-}.sh"
+    cp "${classifier}" "${mutant}"
+    for rule in ${rules}; do
+      n="$(grep -c "# rule:${rule}\$" "${mutant}" || true)"
+      if [[ "${n}" -eq 0 ]]; then
+        fail "known-red: ci/classify-known-red.sh has no line marked '# rule:${rule}' to disable"
+        continue 2
+      fi
+      sed -i.bak -E "/# rule:${rule}\$/ s/reject/accept_anyway/" "${mutant}"
+      rm -f "${mutant}.bak"
+      covered+="${rule} "
+    done
+    rc=0
+    out="$(bash "${mutant}" --os "${os}" --exit "${status}" --log "${log}" 2>&1)" || rc=$?
+    if [[ "${rc}" -eq 0 ]]; then
+      pass "known-red:   and a classifier without '${rules}' would let it through"
+    else
+      fail "known-red:   a classifier without '${rules}' still refuses '${label}', so this control cannot fail: ${out}"
+    fi
+  done
+  # Every rule the classifier carries has at least one control that needs it.
+  while IFS= read -r rule; do
+    [[ "${covered}" == *" ${rule} "* ]] &&
+      pass "known-red: rule '${rule}' has a control" ||
+      fail "known-red: rule '${rule}' has no control that needs it"
+  done < <(grep -oE '# rule:[a-z-]+$' "${classifier}" | sed 's/^# rule://' | sort -u)
+}
+
+if [[ "${known_red_only}" -eq 1 ]]; then
+  known_red_control
+  if [[ "${failures}" -gt 0 ]]; then
+    echo "downstream-lane: FAIL (${failures})"
+    exit 1
+  fi
+  echo "downstream-lane: PASS (wiring and known red only)"
+  exit 0
+fi
 
 echo "downstream-lane: [2] each consumer fails on a broken ring, reading the broken copy"
 broken="${scratch}/broken-shm-queue"
@@ -234,6 +377,8 @@ census_case via-shm-lease-obsring refuse 'import shm_lease/[anchor, obsring]'
 census_case via-shm-lease-umbrella refuse 'import shm_lease'
 census_case comment-and-string accept $'# shm_queue/ring was the old transport\nconst marker = "shm_queue.nim"\nimport shm_lease/anchor'
 census_case indented-statement-and-guarded-string accept $'proc f() =\n  echo a, shm_queue\nwhen true: echo "x: import shm_queue/ring"\nwhen defined(linux): import std/os # shm_queue\nwhen hostOS == "linux": echo "y: import shm_queue"'
+
+known_red_control
 
 if [[ "${failures}" -gt 0 ]]; then
   echo "downstream-lane: FAIL (${failures})"

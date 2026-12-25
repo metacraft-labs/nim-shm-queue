@@ -1,0 +1,17 @@
+
+[Suite] M4 gate: the observation ring under real multi-process load
+    /work/nim-shm-lease/tests/test_shm_lease_obs_multiprocess.nim(47, 27): Check failed: perProducer[p] > 0
+    perProducer[p] was 0
+  [A] 4 producers x 20000 rounds at distinct bases (canned)
+  [FAILED] A. saturation: delivered + dropped == produced, and nothing is torn
+  [B] median CPU overhead vs a no-observation control (canned)
+    /work/nim-shm-lease/tests/test_shm_lease_obs_multiprocess.nim(56, 19): Check failed: medWrite > PerturbLimitPermille
+    medWrite was 30
+    PerturbLimitPermille was 50
+  [FAILED] B. OS-1: observing does not perturb the process being observed
+  [C] quiet window (canned)
+  [OK] C. SM-1: a quiet ring costs ZERO consumer wakeups and no CPU
+  [D] SKIPPED: no in-process kernel syscall counter on this platform. (canned)
+  [OK] D. SM-2: a sustained non-empty ring is signalled exactly ONCE
+  [E] no daemon (canned)
+  [OK] E. the ring is usable with NO daemon attached, at another base

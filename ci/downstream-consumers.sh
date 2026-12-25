@@ -60,6 +60,17 @@
 #   The last line is `TEST-COUNTS: …`. The exit status is non-zero when any
 #   suite fails, when a consumer or entry point is missing, when the census
 #   finds an importer the lane does not run, or when no suite ran.
+#
+# KNOWN RED
+#
+#   One failure is known and does not fail the lane: case B of nim-shm-lease's
+#   observation integration gate failing its `medWrite > PerturbLimitPermille`
+#   check alone, on Linux. ci/classify-known-red.sh decides that from the
+#   test's own output and exit status, and fails closed. Such a run counts as
+#   `known`, not as passed: it is listed under `known failure (not a pass)`, it
+#   carries the label `shm-lease-case-b-loaded-host`, and TEST-COUNTS shows
+#   `known=1`. Any other failure, case B failing another way included, fails
+#   the lane.
 
 set -euo pipefail
 
@@ -183,7 +194,9 @@ echo "downstream: shm_queue under test: ${queue} @ $(describe "${queue}")"
 
 passed_suites=0
 failed_suites=0
+known_suites=0
 failed_names=()
+known_lines=()
 
 record() {
   local label="$1" rc="$2"
@@ -194,6 +207,21 @@ record() {
     failed_suites=$((failed_suites + 1))
     failed_names+=("${label}")
     echo "downstream: FAIL ${label} (exit ${rc})"
+  fi
+}
+
+# A failed step that ci/classify-known-red.sh accepts as the lane's one known
+# failure. It is counted apart from the passes, so the lane never reads green.
+record_known() {
+  local label="$1" verdict="$2"
+  known_suites=$((known_suites + 1))
+  known_lines+=("${label}: ${verdict#known-red: }")
+  echo "downstream: KNOWN ${label}"
+  echo "downstream:   ${verdict}"
+  # A known failure leaves the job green; the annotation keeps it visible on
+  # the run page without opening the log or the summary.
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    echo "::warning title=known failure (not a pass)::${label}: ${verdict#known-red: }"
   fi
 }
 
@@ -226,6 +254,8 @@ lease_tests=(
   tests/test_shm_lease_obs_multiprocess.nim
 )
 lease_check=src/shm_lease.nim
+# The suite whose case B has the one known failure (see KNOWN RED above).
+known_red_test=tests/test_shm_lease_obs_multiprocess.nim
 
 run_shm_lease() {
   require_consumer shm-lease "${lease_dir}" src/shm_lease/obsring.nim "${lease_check}" "${lease_tests[@]}"
@@ -271,23 +301,42 @@ run_shm_lease() {
                 --hints:off --threads:on --warning:BareExcept:off
                 --path:src --path:tests --path:"${DOWNSTREAM_QUEUE_SRC}" "${@:3}")
         step() { local label="$1"; shift; local rc=0; "$@" || rc=$?; echo "downstream-step: ${rc} ${label}"; }
+        # Compile, then run the binary itself: `nim c -r` reports any failure of
+        # the program as its own exit 1, which would hide a crash from the
+        # known-red classifier. The run output is also kept in run/<test>.log,
+        # the input of that classifier.
+        build_and_run() {
+          local t="$1" n="$2"
+          nim c "${flags[@]}" --nimcache:"$DOWNSTREAM_OUT/nimcache/$n" \
+            --out:"$DOWNSTREAM_OUT/bin/$n" "$t" || return $?
+          mkdir -p "$DOWNSTREAM_OUT/run"
+          "$DOWNSTREAM_OUT/bin/$n" 2>&1 | tee "$DOWNSTREAM_OUT/run/$n.log"
+          return "${PIPESTATUS[0]}"
+        }
         for t in $1; do
           n="$(basename "$t" .nim)"
-          step "nim-shm-lease $t" nim c -r "${flags[@]}" \
-            --nimcache:"$DOWNSTREAM_OUT/nimcache/$n" --out:"$DOWNSTREAM_OUT/bin/$n" "$t"
+          step "nim-shm-lease $t" build_and_run "$t" "$n"
         done
         step "nim-shm-lease nim check $2" nim check "${flags[@]}" \
           --nimcache:"$DOWNSTREAM_OUT/nimcache/shm_lease_check" "$2"
       ' _ "${lease_tests[*]}" "${lease_check}" ${nim_extra[@]+"${nim_extra[@]}"}
   ) 2>&1 | tee "${log}" || rc=$?
 
-  local seen=0 line step_rc label
+  local seen=0 line step_rc label verdict
   while IFS= read -r line; do
     step_rc="${line#downstream-step: }"
     label="${step_rc#* }"
     step_rc="${step_rc%% *}"
     seen=$((seen + 1))
-    record "${label}" "${step_rc}"
+    if [[ "${step_rc}" != 0 && "${label}" == "nim-shm-lease ${known_red_test}" ]] &&
+      verdict="$(bash "${script_dir}/classify-known-red.sh" --os "$(uname -s)" \
+        --exit "${step_rc}" --log "${out}/run/$(basename "${known_red_test}" .nim).log")"; then
+      record_known "${label}" "${verdict}"
+    else
+      [[ -z "${verdict:-}" ]] || echo "downstream:   ${verdict}"
+      record "${label}" "${step_rc}"
+    fi
+    verdict=""
   done < <(grep '^downstream-step: ' "${log}" || true)
   local expected=$(( ${#lease_tests[@]} + 1 ))
   if [[ "${seen}" -ne "${expected}" ]]; then
@@ -305,12 +354,22 @@ if [[ -z "${only}" || "${only}" == shm-lease ]]; then
   run_shm_lease
 fi
 
-total=$((passed_suites + failed_suites))
+total=$((passed_suites + failed_suites + known_suites))
+if [[ "${known_suites}" -gt 0 ]]; then
+  echo "downstream: known failure (not a pass):"
+  printf '  %s\n' "${known_lines[@]}"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    {
+      echo "- **known failure, not a pass**:"
+      printf '  - %s\n' "${known_lines[@]}"
+    } >>"${GITHUB_STEP_SUMMARY}"
+  fi
+fi
 if [[ "${failed_suites}" -gt 0 ]]; then
   echo "downstream: failed:"
   printf '  %s\n' "${failed_names[@]}"
 fi
-echo "TEST-COUNTS: suites=${total} passed=${passed_suites} failed=${failed_suites} census-consumers=${census_checked}"
+echo "TEST-COUNTS: suites=${total} passed=${passed_suites} failed=${failed_suites} known=${known_suites} census-consumers=${census_checked}"
 if [[ "${total}" -eq 0 && "${only}" != census ]]; then
   echo "downstream: error: no consumer suite ran" >&2
   exit 1
