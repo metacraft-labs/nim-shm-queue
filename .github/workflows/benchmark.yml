@@ -74,26 +74,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Mint a GitHub App installation token so setup-dev-env can clone the
-      # private sibling repos (see ci-reprobuild.yml for why it is minted per
-      # run from repo-level app secrets).
-      - name: Mint installation token for cross-repo sibling clones
-        id: ci_token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       - name: Setup dev env (reprobuild flavor)
         # Clones the siblings in .github/sibling-repos (reprobuild, whose
         # vendored nim-serialization/faststreams/stew sources the typed
         # benchmark compiles against) at the workspace-lock-pinned revisions,
         # then materialises the env from this repo's own flake.
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@1a8ad2bd4f158dc9ca897b97773ea708545555a3
         with:
           env-flavor: reprobuild
-          gh-token: ${{ steps.ci_token.outputs.token }}
 
       - name: just bench
         # Builds both benchmarks at -d:release and runs them. Below-goal

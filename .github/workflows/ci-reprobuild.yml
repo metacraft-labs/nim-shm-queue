@@ -54,22 +54,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Mint a GitHub App installation token via the CI Token Provider
-      # app so the reprobuild flake/sibling steps can clone the private
-      # sibling repositories this build needs.  GitHub free plan restricts
-      # org-level secrets with visibility ALL from being readable in private repos,
-      # so we mint per-run tokens from the app secrets stored at repo
-      # level (CI_TOKEN_PROVIDER_APP_ID + CI_TOKEN_PROVIDER_PRIVATE_KEY).
-      # Minted before the sibling clones so the workspace-lock manifest
-      # checkout (a private repository) can authenticate.
-      - name: Mint installation token for cross-repo sibling clones
-        id: ci_token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       - name: Setup dev env (reprobuild flavor)
         # Without a limit a stuck setup holds its runner for the job's full six
         # hours, and there are few Windows ARM64 runners. The slowest setup
@@ -80,10 +64,9 @@ jobs:
         # (reprobuild, whose vendored nim-serialization/faststreams/stew
         # sources the L2 suite compiles against) at the workspace-lock-pinned
         # revisions, then materialises the env from this repo's own flake.
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@1a8ad2bd4f158dc9ca897b97773ea708545555a3
         with:
           env-flavor: reprobuild
-          gh-token: ${{ steps.ci_token.outputs.token }}
 
       - name: repro build
         # Builds the conventional `build` collection declared in
@@ -186,7 +169,7 @@ jobs:
         include:
           - os: linux
             arch: x64
-            runner: [self-hosted, linux, x64]
+            runner: [self-hosted, linux, x64, ephemeral]
           # Not measured on CI or on any macOS host yet: the lane was
           # written and measured on Linux x64 only.
           - os: macos
@@ -200,62 +183,49 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # setup-dev-env gives later git calls a credential; a second
-          # persisted one makes GitHub refuse the request ("Duplicate header").
+          # Every repository the job fetches is public.
           persist-credentials: false
-
-      - name: Mint installation token for the consumer clones
-        id: ci_token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
 
       - name: Clone the consumers at the head of their agents branch
         # Beside this checkout, where ci/downstream-consumers.sh looks for them.
         id: consumers
-        uses: metacraft-labs/metacraft-github-actions/git-auth@dev
-        with:
-          gh-token: ${{ steps.ci_token.outputs.token }}
-          working-directory: ${{ github.workspace }}
-          run: |
-            set -euo pipefail
-            parent="$(cd .. && pwd)"
-            for repo in nim-shm-lease io-mon reprobuild; do
-              dir="${parent}/${repo}"
-              url="https://github.com/metacraft-labs/${repo}"
-              ref=agents
-              rev="$(git ls-remote "${url}" refs/heads/agents | cut -f1)"
-              if [ -z "${rev}" ]; then
-                # No agents branch: the head of the consumer's default branch.
-                ref="$(git ls-remote --symref "${url}" HEAD | awk '/^ref:/ { sub("refs/heads/", "", $2); print $2 }')"
-                rev="$(git ls-remote "${url}" "refs/heads/${ref}" | cut -f1)"
-              fi
-              [[ "${rev}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not resolve ${repo}@${ref} (got '${rev}')"; exit 1; }
-              rm -rf "${dir}"
-              git init -q "${dir}"
-              git -C "${dir}" remote add origin "https://github.com/metacraft-labs/${repo}"
-              git -C "${dir}" fetch -q --depth 1 origin "${rev}"
-              git -C "${dir}" -c advice.detachedHead=false checkout -q FETCH_HEAD
-              got="$(git -C "${dir}" rev-parse HEAD)"
-              [ "${got}" = "${rev}" ] || { echo "::error::fetched ${repo} ${got}, not ${rev}"; exit 1; }
-              echo "${repo}@${ref} = ${got}"
-              echo "- consumer \`${repo}\` at \`${got}\` (${ref} head)" >> "${GITHUB_STEP_SUMMARY}"
-            done
-            echo "- nim-shm-queue under test: \`${GITHUB_SHA}\`" >> "${GITHUB_STEP_SUMMARY}"
+        shell: bash
+        run: |
+          set -euo pipefail
+          parent="$(cd .. && pwd)"
+          for repo in nim-shm-lease io-mon reprobuild; do
+            dir="${parent}/${repo}"
+            url="https://github.com/metacraft-labs/${repo}"
+            ref=agents
+            rev="$(git ls-remote "${url}" refs/heads/agents | cut -f1)"
+            if [ -z "${rev}" ]; then
+              # No agents branch: the head of the consumer's default branch.
+              ref="$(git ls-remote --symref "${url}" HEAD | awk '/^ref:/ { sub("refs/heads/", "", $2); print $2 }')"
+              rev="$(git ls-remote "${url}" "refs/heads/${ref}" | cut -f1)"
+            fi
+            [[ "${rev}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not resolve ${repo}@${ref} (got '${rev}')"; exit 1; }
+            rm -rf "${dir}"
+            git init -q "${dir}"
+            git -C "${dir}" remote add origin "https://github.com/metacraft-labs/${repo}"
+            git -C "${dir}" fetch -q --depth 1 origin "${rev}"
+            git -C "${dir}" -c advice.detachedHead=false checkout -q FETCH_HEAD
+            got="$(git -C "${dir}" rev-parse HEAD)"
+            [ "${got}" = "${rev}" ] || { echo "::error::fetched ${repo} ${got}, not ${rev}"; exit 1; }
+            echo "${repo}@${ref} = ${got}"
+            echo "- consumer \`${repo}\` at \`${got}\` (${ref} head)" >> "${GITHUB_STEP_SUMMARY}"
+          done
+          echo "- nim-shm-queue under test: \`${GITHUB_SHA}\`" >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Setup dev env (Nix and the job's credentials)
+      - name: Setup dev env (Nix and the binary cache)
         # No sibling is cloned here: the consumers are the agents heads cloned
         # above, not lock-pinned siblings. This repository is listed only to
         # keep the list non-empty (clone-siblings skips an entry naming the
         # triggering repository; an empty list would fall back to
         # .github/sibling-repos and clone ../reprobuild at the locked pin over
         # the agents head).
-        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
+        uses: metacraft-labs/metacraft-github-actions/setup-dev-env@1a8ad2bd4f158dc9ca897b97773ea708545555a3
         with:
           env-flavor: nix
-          gh-token: ${{ steps.ci_token.outputs.token }}
           substituters: ${{ vars.ATTIC_SUBSTITUTER }}
           trusted-public-keys: ${{ vars.ATTIC_TRUSTED_PUBLIC_KEY }}
           attic-token: ${{ secrets.ATTIC_PULL_TOKEN || secrets.ATTIC_TOKEN }}
