@@ -67,6 +67,7 @@ concurrency:
 
 jobs:
   bench:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: linux-x64 — just bench (dedicated benchmark runner)
     runs-on: [linux, x64, benchmark]
     timeout-minutes: 30
