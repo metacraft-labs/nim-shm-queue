@@ -153,6 +153,17 @@ const shmQueueTestSpecs: seq[ShmQueueTestSpec] = @[
   ShmQueueTestSpec(source: "tests/test_bench_runs_in_ci.nim",
     binary: "build/test-bin/test_bench_runs_in_ci", needsSrz: false,
     runtimeInputs: @[".github", "Justfile", "benchmarks", "shm_queue.nimble"]),
+  # Copies the tracked tree into a directory with no parent .editorconfig
+  # and runs editorconfig-checker there. The shell test is the checker;
+  # this Nim file is the execute edge `repro test` already knows how to run.
+  ShmQueueTestSpec(source: "tests/test_editorconfig_isolated.nim",
+    binary: "build/test-bin/test_editorconfig_isolated", needsSrz: false,
+    runtimeInputs: @[".editorconfig", ".github", ".gitignore",
+      ".pre-commit-config.yaml", "Justfile", "LICENSE", "README.md",
+      "benchmarks", "ci", "config.nims", "flake.lock", "flake.nix",
+      "repro.lock", "repro.nim", "shm_queue.nimble", "src", "tests",
+      "version.txt"],
+    runtimeTools: @["bash", "editorconfig-checker", "git"]),
 ]
 
 const shmQueueBenchSpecs: seq[ShmQueueTestSpec] = @[

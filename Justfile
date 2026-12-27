@@ -14,8 +14,9 @@
 ##     benchmark runner (`.github/workflows/benchmark.yml`), never inside
 ##     `repro test`.
 ##   * `lint` is `nim check` over the umbrella + submodules + the test
-##     files. `flake.nix` formatting is checked by the committed pre-commit
-##     config's `nixfmt` hook.
+##     files, plus the standalone editorconfig-checker test. `flake.nix`
+##     formatting is checked by the committed pre-commit config's `nixfmt`
+##     hook.
 ##   * `format` runs `nimpretty` when available.
 ##   * Hermetic flags (`--skipParentCfg --skipUserCfg`) are baked into
 ##     `nim-flags` so every invocation gets the same isolation. `config.nims`
@@ -65,10 +66,18 @@ srz-paths := ```
 build:
     repro build
 
-# Test: run the complete five-module corpus through `repro test` (the `test`
-# collection of `repro.nim`: one build edge and one execute edge per module,
-# the same five files `nimble test` runs).
-test:
+# editorconfig-checker on a copy of the tracked tree in a temporary
+# directory with no parent .editorconfig. The pre-commit hook of the same
+# name runs in place, where a parent directory's rules could mask a missing
+# or non-root .editorconfig in this repository.
+test-editorconfig:
+    bash tests/test_editorconfig_isolated.sh
+
+# Test: the standalone editorconfig test, then the complete corpus through
+# `repro test` (the `test` collection of `repro.nim`: one build edge and one
+# execute edge per module, including the editorconfig check `nimble test`
+# also runs).
+test: test-editorconfig
     repro test
 
 # The two recipes below run one layer directly with the compiler, for a quick
@@ -86,6 +95,7 @@ test-unit:
         tests/test_ring_block_producer.nim 2>&1 | tee -a test-logs/test-unit.log
     nim c -r {{nim-flags}} --nimcache:{{nimcache}}/tests/test_bench_runs_in_ci_d {{src-paths}} \
         tests/test_bench_runs_in_ci.nim 2>&1 | tee -a test-logs/test-unit.log
+    bash tests/test_editorconfig_isolated.sh 2>&1 | tee -a test-logs/test-unit.log
 
 # Layer 2 (typed queue): typed `(T, Format)` spectrum + cross-process roundtrip.
 test-integration:
@@ -129,8 +139,9 @@ bench: bench-check
     echo | tee -a "$log"
     ./test-logs/bench_typed_queue 2>&1 | tee -a "$log"
 
-# Lint: nim check over the umbrella and all five tracked test modules.
-lint: lint-nim
+# Lint: nim check over the umbrella and all five tracked test modules,
+# plus the standalone editorconfig test.
+lint: lint-nim test-editorconfig
 
 lint-nim:
     #!/usr/bin/env bash

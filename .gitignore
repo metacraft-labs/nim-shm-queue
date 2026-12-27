@@ -18,5 +18,6 @@ tests/test_ring_block_producer
 tests/test_typed_queue_nim_spectrum
 tests/test_nimcache_is_worktree_local
 tests/test_bench_runs_in_ci
+tests/test_editorconfig_isolated
 benchmarks/bench_ring_throughput
 benchmarks/bench_typed_queue
