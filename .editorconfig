@@ -1,0 +1,33 @@
+# EditorConfig: https://editorconfig.org
+#
+# root = true: editorconfig-checker (a pre-commit hook) must read these rules
+# in a plain clone, not inherit them from whatever directory holds the clone.
+# Without this file, editorconfig-checker 3.5 finds no charset to compare
+# against and reports "Wrong character encoding" on every file. Later checker
+# versions skip an unset charset, but they still apply a parent directory's
+# rules, so the verdict depends on where the clone lies.
+# tests/test_editorconfig_isolated.sh checks this in a standalone copy.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+# Prettier owns Markdown. It indents list continuations to the marker width
+# (3 columns after "1. ") and keeps two-space hard line breaks.
+[*.md]
+trim_trailing_whitespace = false
+indent_size = unset
+
+# Nim proc signatures align continuation lines with the column after the
+# opening "(", which is rarely even.
+[*.nim]
+indent_size = unset
+
+# License texts keep their canonical indentation.
+[LICENSE]
+indent_size = unset

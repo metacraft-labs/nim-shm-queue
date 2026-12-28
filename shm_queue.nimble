@@ -38,6 +38,8 @@ task test, "Run the layer-agnostic test suite":
   exec "nim c -r --hints:off tests/test_nimcache_is_worktree_local.nim"
   # CI runs the throughput benchmarks on the dedicated benchmark runner.
   exec "nim c -r --hints:off tests/test_bench_runs_in_ci.nim"
+  # editorconfig-checker on a standalone copy of the tracked tree.
+  exec "bash tests/test_editorconfig_isolated.sh"
   # Layer 2 (typed queue): the typed (T, Format) spectrum suite.
   if fileExists("tests/test_typed_queue_nim_spectrum.nim"):
     exec "nim c -r --hints:off --threads:on --warning:BareExcept:off" &
